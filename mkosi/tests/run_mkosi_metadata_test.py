@@ -723,6 +723,51 @@ class BaseInitrdPublicationTest(_WrapperTest):
         )
 
 
+class WorkspaceRemovalTest(_WrapperTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.workspace = self.root / ".image-mkosi"
+        self.image = self.root / "image.raw"
+        self.mkosi_arguments = ["--", "--workspace-directory", os.fspath(self.workspace), "build"]
+
+    def _mkosi(self, status: int) -> Callable[..., None]:
+        def run(*_args: object, **_kwargs: object) -> None:
+            (self.workspace / "debian-tools/usr").mkdir(parents=True, exist_ok=True)
+            self.image.write_bytes(b"image")
+            if status:
+                raise SystemExit(status)
+
+        return run
+
+    def _run_main(self, status: int) -> None:
+        argv = ["run_mkosi.py", "mkosi.py", "--kernel-preflight", "kernel_preflight", *self.mkosi_arguments]
+        with (
+            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(self.wrapper.diagnostics, "run_kernel_preflight"),
+            mock.patch.object(self.wrapper, "_run_mkosi", self._mkosi(status)),
+        ):
+            self.wrapper.main()
+
+    def _run_release_parent(self, status: int) -> None:
+        with mock.patch.object(self.wrapper, "_run_mkosi", self._mkosi(status)):
+            self.wrapper._run_release_parent(["mkosi.py", *self.mkosi_arguments])
+
+    def test_successful_build_removes_the_workspace_and_keeps_the_outputs(self) -> None:
+        for name, run in (("main", self._run_main), ("release parent", self._run_release_parent)):
+            with self.subTest(name):
+                run(0)
+                assert not self.workspace.exists()
+                assert self.image.read_bytes() == b"image"
+
+    def test_failed_build_keeps_the_workspace(self) -> None:
+        for name, run in (("main", self._run_main), ("release parent", self._run_release_parent)):
+            with self.subTest(name):
+                shutil.rmtree(self.workspace, ignore_errors=True)
+                with self.assertRaises(SystemExit):
+                    run(1)
+                assert (self.workspace / "debian-tools/usr").is_dir()
+
+
 class FinalizeConfigurationTest(_WrapperTest):
     def setUp(self) -> None:
         super().setUp()

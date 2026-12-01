@@ -108,7 +108,7 @@ def _run_release_parent(argv: Sequence[str]) -> None:
     """Runs a release build, or a build from the Debian snapshot, in a child process that patches mkosi.
 
     The child runs mkosi in-process, so the parent classifies its failures like those of any other mkosi run, and the
-    parent publishes the child's outputs.
+    parent publishes the child's outputs and removes the workspace.
     """
     preamble_arguments = argv[1:]
     # Reject an invalid version before the release child starts, so that the failure is not reported as an mkosi
@@ -127,6 +127,17 @@ def _run_release_parent(argv: Sequence[str]) -> None:
     if base_initrd_output is not None:
         output_directory = command_line.mkosi_option_value(preamble_arguments, "--output-directory")
         _publish_base_initrd(output_directory, base_initrd_output)
+    _remove_workspace(command_line.mkosi_option_value(preamble_arguments, "--workspace-directory"))
+
+
+def _remove_workspace(workspace: str | os.PathLike[str]) -> None:
+    """Removes the workspace of a successful build, which holds no declared output.
+
+    It holds the Debian tools tree, the snapshot mirror and mkosi's caches. Bazel keeps undeclared files of an action
+    in its sandbox stash with sandbox reuse, so the workspace would otherwise occupy the sandbox base after the action.
+    A failed build keeps it for --sandbox_debug.
+    """
+    tree.remove_tree(Path(workspace), "mkosi workspace")
 
 
 def _foreign_architecture_prefix(preamble_arguments: Sequence[str]) -> list[str]:
@@ -355,6 +366,7 @@ def main() -> None:
         _run_mkosi_in_process(script, arguments)
     else:
         _run_mkosi(script, arguments)
+        _remove_workspace(_workspace(arguments))
 
 
 if __name__ == "__main__":

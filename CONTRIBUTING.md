@@ -29,6 +29,7 @@ The checked-in `.bazelrc` files keep a disk cache in each module's `.cache/bazel
 Every clone and Git worktree therefore fills its own disk cache.
 Pass `--disk_cache=` to skip it for one command, or add `build --disk_cache=` to the ignored `.bazelrc.user` of the root module to skip it in that checkout.
 `--sandbox_debug` keeps the sandbox of every action under `$(bazel info output_base)/sandbox`, or under `--sandbox_base` when set, which can grow to tens of gigabytes; after debugging, run `bazel shutdown` and delete those sandboxes.
+An image or base build removes its mkosi workspace, with the Debian tools tree, the snapshot mirror and mkosi's caches, once mkosi succeeds, so only a failed build's sandbox still contains it.
 `git worktree move` keeps the old `bazel-<old name>` convenience symlink in the moved worktree, and `//...` patterns then descend into the old output tree; delete that symlink after moving.
 See [`e2e/README.md`](e2e/README.md) for the consumer and module-resolution fixtures.
 
