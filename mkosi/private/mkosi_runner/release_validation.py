@@ -83,6 +83,20 @@ def validate_ini_section(section: str) -> None:
         raise SystemExit("release configuration cannot use [{}] host-dependent matching".format(section))
 
 
+# The section of the files that UnifiedKernelImageProfiles= and mkosi.uki-profiles/ name.
+UKI_PROFILE_SECTION = "UKIProfile"
+
+
+def validate_ini_setting(section: str, setting: str) -> None:
+    """Rejects a setting of a declared configuration file that a release build cannot honor."""
+    if section == UKI_PROFILE_SECTION and setting == "SignExpectedPcr":
+        raise SystemExit(
+            "release configuration [UKIProfile] SignExpectedPcr= is not supported: release mode builds the whole UKI "
+            "with SignExpectedPcr=no, and mkosi needs ukify 258 for a profile that disables it, newer than the "
+            "Debian tools' ukify"
+        )
+
+
 def release_apt_components(repositories: Iterable[str], release_components: Sequence[str]) -> tuple[str, ...]:
     """Returns mkosi's Debian components for the release mirror, or fails closed."""
     components = tuple(dict.fromkeys(("main", *repositories)))
@@ -382,6 +396,15 @@ def _check_unsupported(config: MkosiConfig, context: _Context) -> None:
     _reject_first(config, _UNSUPPORTED_RULES, "release configuration {} is not supported")
 
 
+def _check_pcr_signing(config: MkosiConfig, context: _Context) -> None:
+    # Release mode builds every UKI with SignExpectedPcr=no, so it rejects a request to sign them rather than ignore it.
+    if _enum_value(config, "sign_expected_pcr", "auto") == "enabled":
+        raise SystemExit(
+            "release configuration SignExpectedPcr=yes is not supported: release mode builds UKIs without signed "
+            "expected PCRs"
+        )
+
+
 _PRIMARY_IMAGE_CHECKS = (
     _check_firmware,
     _check_network_and_cache,
@@ -395,4 +418,5 @@ _PRIMARY_IMAGE_CHECKS = (
     _check_declared_paths,
     _check_verity_hash_sizes,
     _check_unsupported,
+    _check_pcr_signing,
 )

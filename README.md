@@ -289,6 +289,23 @@ Both require UEFI.
 Give the `Verity=hash` partition `SizeMinBytes=`, or `Minimize=` together with its data partition; the bundled `systemd-repart` reserves no default size for it, so release builds reject a hash partition without either.
 To sign the UKI outside Bazel, see [Secure Boot](docs/secure-boot.md).
 
+### UKI profiles
+
+A release UKI can have [UKI profiles](https://uapi-group.org/specifications/specs/unified_kernel_image/#multi-profile-ukis), alternative command lines that systemd-boot offers as separate menu entries, from `UnifiedKernelImageProfiles=` or `mkosi.uki-profiles/*.conf` in the configuration tree:
+
+```ini
+[UKIProfile]
+Profile=ID=factory-reset
+        TITLE=Factory reset
+Cmdline=systemd.unit=factory-reset.target
+```
+
+mkosi adds them after the UKI's default profile, `main`, which systemd-stub boots without a profile selector, and gives each the base command line, including `roothash=`, followed by its `Cmdline=`.
+The profile files must be inside the configuration tree.
+Release mode builds the whole UKI with `SignExpectedPcr=no`, because it has no key to sign expected PCRs with, and rejects `SignExpectedPcr=yes` and a profile that sets `SignExpectedPcr=`: mkosi 27.1 needs ukify 258 for a profile that disables it, and the Debian tools ship ukify 257.
+The [UKI metadata](#providers) lists the UKI's base sections under `sections` and each profile under `profiles`, with its index, `ID=`, `TITLE=`, own sections and the command line that applies to it, its own or the base one; building it fails if any profile's command line lacks the image's `roothash=`.
+`sysupdate_payload` and Secure Boot signing treat a multi-profile UKI like any other: one PE file, signed as a whole.
+
 ### Compressed read-only roots
 
 A dm-verity root is read-only, so it can be a compressed [erofs](https://erofs.docs.kernel.org/) file system instead of ext4, which shrinks the root to a fraction of its uncompressed size.

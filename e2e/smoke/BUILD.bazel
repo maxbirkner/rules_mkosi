@@ -124,6 +124,7 @@ behavior_targets(
         ":release_demo_partition_metadata_test",
         ":release_demo_reproducibility_test",
         ":release_demo_rootfs_payload_test",
+        ":release_demo_uki_profiles_test",
         ":secure_boot_lifecycle_test",
         ":secure_boot_signed_binaries_test",
         ":secure_boot_signed_image_test",
@@ -466,10 +467,24 @@ qemu_ovmf_boot_test(
         "-m",
         "2048M",
     ],
-    # The shared generator runs when the initrd starts, before it mounts the verity root.
+    # The shared generator runs when the initrd starts, before it mounts the verity root. The UKI's second profile
+    # starts an emergency shell instead, so mounting the root also proves that the default profile booted.
     progress_markers = ["rules-mkosi shared tree: initrd"],
     readiness_marker = "EXT4-fs (dm-0): mounted filesystem",
     stop_after_readiness = True,
+)
+
+image_uki_metadata_file(
+    name = "immutable_demo_uki_metadata",
+    image = ":immutable_demo",
+)
+
+py_test(
+    name = "release_demo_uki_profiles_test",
+    srcs = ["uki_profiles_test.py"],
+    args = ["$(rootpath :immutable_demo_uki_metadata)"],
+    data = [":immutable_demo_uki_metadata"],
+    main = "uki_profiles_test.py",
 )
 
 verity_corrupted_image(

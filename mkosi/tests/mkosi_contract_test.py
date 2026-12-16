@@ -23,8 +23,10 @@ _VALIDATION_WORDS = frozenset(
         "always",
         "amd64",
         "arm64",
+        "auto",
         "base",
         "bios",
+        "enabled",
         "finalize",
         "host",
         "main",
@@ -67,6 +69,12 @@ def local_import_caller(src, dst):
 
     make_tar(src, dst)
 """
+
+
+@dataclasses.dataclass(frozen=True)
+class _Image:
+    image: str
+    sign_expected_pcr: object
 
 
 def _load_runner() -> types.ModuleType:
@@ -408,6 +416,46 @@ class MkosiContractTest(unittest.TestCase):
             entries = list(self.mkosi_config.parse_ini(path))
             self.assertEqual(["Match", "Content"], list(dict.fromkeys(section for section, _, _ in entries)))
             self.assertIn(("Match", "Distribution", "debian"), entries)
+
+    def test_release_mode_reads_only_declared_uki_profiles_without_sign_expected_pcr(self) -> None:
+        settings = self.release_validation.ReleaseSettings(
+            seed="00000000-0000-4000-8000-000000000015",
+            source_date_epoch=0,
+            distribution="debian",
+            codename="trixie",
+            snapshot="20260912T080811Z",
+        )
+        parse_profile = self.mkosi_config.make_simple_config_parser(
+            self.mkosi_config.UKI_PROFILE_SETTINGS, self.mkosi_config.UKIProfile
+        )
+        with tempfile.TemporaryDirectory() as declared, tempfile.TemporaryDirectory() as undeclared:
+            validator = self.release_patches._ConfigurationValidator(settings, [declared], None)
+            # As while mkosi parses the configuration of the requested image.
+            validator._depth = 1
+            self._replace(self.mkosi_config, "parse_ini", validator.parse_ini)
+            profile = pathlib.Path(declared) / "consumer.conf"
+            profile.write_text("[UKIProfile]\nProfile=ID=consumer\nCmdline=quiet\n")
+            parsed = parse_profile(os.fspath(profile))
+            self.assertEqual(
+                ({"ID": "consumer"}, ["quiet"], True), (parsed.profile, parsed.cmdline, parsed.sign_expected_pcr)
+            )
+            for value in ("no", "yes"):
+                with self.subTest(value=value):
+                    profile.write_text("[UKIProfile]\nProfile=ID=consumer\nSignExpectedPcr={}\n".format(value))
+                    with self.assertRaisesRegex(SystemExit, "\\[UKIProfile\\] SignExpectedPcr= is not supported"):
+                        parse_profile(os.fspath(profile))
+            host = pathlib.Path(undeclared) / "host.conf"
+            host.write_text("[UKIProfile]\nProfile=ID=host\n")
+            with self.assertRaisesRegex(SystemExit, "UnifiedKernelImageProfiles= resolves undeclared path"):
+                parse_profile(os.fspath(host))
+
+    def test_release_mode_disables_pcr_signing_of_the_main_image(self) -> None:
+        auto = self.mkosi_config.ConfigFeature.auto
+        resolved = self.release_patches.with_pcr_signing_disabled((_Image("initrd", auto), _Image("main", auto)))
+        self.assertEqual(
+            [self.mkosi_config.ConfigFeature.auto, self.mkosi_config.ConfigFeature.disabled],
+            [config.sign_expected_pcr for config in resolved],
+        )
 
     def test_release_validation_reads_only_existing_config_fields(self) -> None:
         fields = {field.name for field in dataclasses.fields(self.mkosi_config.Config)}

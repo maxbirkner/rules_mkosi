@@ -51,6 +51,7 @@ load(":runfiles_sh_test.bzl", "runfiles_sh_test")
 load(":secure_boot_test.bzl", "secure_boot_test_suite")
 load(":sysupdate_http_test.bzl", "sysupdate_http_test_suite")
 load(":sysupdate_test.bzl", "sysupdate_test_suite")
+load(":uki_profiles_test.bzl", "uki_profiles_test_suite")
 load(":version_signing_test.bzl", "version_signing_test_suite")
 
 py_test(
@@ -298,6 +299,18 @@ py_test(
 )
 
 py_test(
+    name = "uki_metadata_test",
+    srcs = [
+        "uki_metadata_test.py",
+        "//mkosi/private:devicetree.py",
+        "//mkosi/private:sibling_loader.py",
+        "//mkosi/private:uki_metadata.py",
+    ],
+    main = "uki_metadata_test.py",
+    deps = ["@mkosi_pypi//pefile"],
+)
+
+py_test(
     name = "behavior_matrix_test",
     srcs = ["behavior_matrix_test.py"],
     args = [
@@ -408,6 +421,10 @@ behavior_targets(
         ":sysupdate_http_analysis_tests",
         ":sysupdate_signing_test",
         ":sysupdate_test",
+        ":uki_metadata_test",
+        ":uki_profiles_analysis_tests",
+        ":uki_profiles_artifact_test",
+        ":uki_profiles_boot_test",
         ":unsupported_version_test",
         ":verity_metadata_test",
         ":version_signing_analysis_tests",
@@ -737,6 +754,87 @@ mkosi_base_test_suite(name = "mkosi_base_analysis_tests")
 extra_packages_test_suite(name = "extra_packages_analysis_tests")
 
 devicetrees_test_suite(name = "devicetrees_analysis_tests")
+
+uki_profiles_test_suite(name = "uki_profiles_analysis_tests")
+
+[
+    image_field_file(
+        name = "uki_profiles_release_" + field,
+        field = field,
+        image = ":uki_profiles_release",
+    )
+    for field in ("raw_image", "root_hash", "uki", "uki_metadata")
+]
+
+raw_image_file(
+    name = "uki_profiles_secure_boot_raw_image",
+    image = ":uki_profiles_secure_boot",
+)
+
+py_test(
+    name = "uki_profiles_artifact_test",
+    srcs = [
+        "runfile_paths.py",
+        "uki_profiles_artifact_test.py",
+        "//mkosi/private:devicetree.py",
+        "//mkosi/private:sibling_loader.py",
+        "//mkosi/private:uki_metadata.py",
+    ],
+    args = [
+        "$(rootpath :uki_profiles_release_raw_image)",
+        "$(rootpath :uki_profiles_release_uki)",
+        "$(rootpath :uki_profiles_release_uki_metadata)",
+        "$(rootpath :uki_profiles_release_root_hash)",
+        "$(rootpath :uki_profiles_payload)",
+        "$(rootpath :uki_profiles_secure_boot_raw_image)",
+        "$(rootpaths :uki_profiles_signed_uki)",
+    ],
+    data = [
+        ":uki_profiles_payload",
+        ":uki_profiles_release_raw_image",
+        ":uki_profiles_release_root_hash",
+        ":uki_profiles_release_uki",
+        ":uki_profiles_release_uki_metadata",
+        ":uki_profiles_secure_boot_raw_image",
+        ":uki_profiles_signed_uki",
+    ],
+    main = "uki_profiles_artifact_test.py",
+    deps = [
+        "//mkosi:esp_manifest_lib",
+        "@mkosi_pypi//pefile",
+        "@rules_python//python/runfiles",
+    ],
+)
+
+# Boots the signed release in Setup Mode: systemd-boot enrolls the test keys and resets, and the firmware then verifies
+# the signature of the whole multi-profile UKI. Without a profile selector, systemd-stub boots the default profile,
+# whose command line lacks the consumer profile's argument, which a unit that the credentials add reports.
+qemu_ovmf_boot_test(
+    name = "uki_profiles_boot_test",
+    allow_reboot = True,
+    credentials = {
+        "systemd.extra-unit.rules-mkosi-uki-profile.service": (
+            "[Unit]\nDefaultDependencies=no\nBefore=systemd-poweroff.service\n" +
+            "[Service]\nType=oneshot\nStandardOutput=tty\nTTYPath=/dev/console\n" +
+            "ExecStart=/bin/sh -c \"if grep -qw rules_mkosi.test_profile=consumer /proc/cmdline; " +
+            "then echo rules-mkosi UKI profile: consumer; else echo rules-mkosi UKI profile: default; fi\"\n"
+        ),
+        "systemd.unit-dropin.poweroff.target": "[Unit]\nWants=rules-mkosi-uki-profile.service\n",
+    },
+    image = ":uki_profiles_secure_boot",
+    machine_args = [
+        "-machine",
+        "q35",
+        "-m",
+        "2048M",
+    ],
+    progress_markers = [
+        "Custom Secure Boot keys successfully enrolled, rebooting the system now!",
+        "EFI stub: UEFI Secure Boot is enabled.",
+    ],
+    readiness_marker = "rules-mkosi UKI profile: default",
+    secure_boot = True,
+)
 
 [
     image_field_file(
