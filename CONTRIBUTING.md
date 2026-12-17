@@ -27,7 +27,11 @@ Run Bazel from a module root, or use [`tools/bazel`](tools/README.md) from a sub
 On a Linux aarch64 host, add `--config=linux_aarch64` to root-module commands, so that the root module's own C and C++ targets build for the aarch64 musl host platform instead of the x86-64 one that `.bazelrc` selects.
 The checked-in `.bazelrc` files keep a disk cache in each module's `.cache/bazel-disk`, so the root module and `e2e/smoke` never share cached action results.
 Every clone and Git worktree therefore fills its own disk cache.
-Pass `--disk_cache=` to skip it for one command, or add `build --disk_cache=` to the ignored `.bazelrc.user` of the root module to skip it in that checkout.
+Pass `--disk_cache=` on the command line to skip it, or `--disk_cache=<path>` to share one cache between worktrees of the same module.
+Settings in rc files do not reliably change it: Bazel reads `~/.bazelrc` after a module's `.bazelrc` and the files that it imports, such as the root module's ignored `.bazelrc.user`, and Bazelisk runs [`tools/bazel`](tools/README.md) for every command in the root module, which passes its own `--disk_cache` in an rc file that Bazel reads last.
+Plan for about 90 GB of free disk before running the root suite and `e2e/smoke` in a new worktree.
+After one `bazel test //...` in each module with Bazel 8, `du -sh` measured 18 GB for the root module's output base and 13 GB for its disk cache, 23 GB and 26 GB for those of `e2e/smoke`, and 8.5 GB for the repository cache that all output bases share.
+`--disk_cache=` saves the disk caches' share; Bazel then reuses results only within the same output base.
 `--sandbox_debug` keeps the sandbox of every action under `$(bazel info output_base)/sandbox`, or under `--sandbox_base` when set, which can grow to tens of gigabytes; after debugging, run `bazel shutdown` and delete those sandboxes.
 An image or base build removes its mkosi workspace, with the Debian tools tree, the snapshot mirror and mkosi's caches, once mkosi succeeds, so only a failed build's sandbox still contains it.
 `git worktree move` keeps the old `bazel-<old name>` convenience symlink in the moved worktree, and `//...` patterns then descend into the old output tree; delete that symlink after moving.

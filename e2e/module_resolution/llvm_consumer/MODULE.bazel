@@ -6,16 +6,16 @@ local_path_override(
     path = "../../..",
 )
 
-bazel_dep(name = "rules_cc", version = "0.2.27")
-bazel_dep(name = "rules_shell", version = "0.8.0")
+bazel_dep(name = "rules_cc", version = "0.2.31")
+bazel_dep(name = "rules_shell", version = "0.10.0")
 
-# The consumer pins the llvm module, which rules_mkosi's bootstrap executables also build with, at a newer version
-# than rules_mkosi requires, and registers all of its toolchains for its own C/C++ targets. Registered by the root
+# The consumer pins the llvm module, which rules_mkosi's bootstrap executables also build with, at an exact version
+# that rules_mkosi supports, and registers all of its toolchains for its own C/C++ targets. Registered by the root
 # module, they precede every toolchain of its dependencies and, for the host platform, target glibc.
-bazel_dep(name = "llvm", version = "0.8.18")
+bazel_dep(name = "llvm", version = "0.8.27")
 single_version_override(
     module_name = "llvm",
-    version = "0.8.18",
+    version = "0.8.27",
 )
 
 register_toolchains("@llvm//toolchain:all")

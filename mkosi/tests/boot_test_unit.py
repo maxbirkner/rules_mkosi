@@ -1,17 +1,20 @@
 import contextlib
+import dataclasses
 import io
 import json
+import os
 import pathlib
 import shlex
 import socket
 import subprocess
 import tempfile
 import unittest
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import IO, Any, NoReturn
 from unittest import mock
 
 from mkosi.private import boot_test
+from mkosi.tests import partition_metadata_test
 
 
 class _Process:
@@ -819,6 +822,289 @@ class BootLifecycleTest(unittest.TestCase):
                 "[qemu] accelerator: unknown",
                 (outputs / "boot-evidence.log").read_text().splitlines()[0],
             )
+
+    def test_usb_interface_attaches_the_image_as_a_removable_usb_drive(self) -> None:
+        command = self._lifecycle_boot(b"READY\nSHUTDOWN\n", disk_interface="usb")
+        self.assertEqual(
+            [
+                "-device",
+                "qemu-xhci,id=xhci",
+                "-drive",
+                "if=none,id=image,format=raw,snapshot=on,file=" + str(pathlib.Path("image.raw").absolute()),
+                "-device",
+                "usb-storage,bus=xhci.0,drive=image,removable=on",
+            ],
+            command[-6:],
+        )
+        self.assertNotIn("if=usb", " ".join(command))
+
+    def test_serial_input_answers_each_prompt_once_in_order(self) -> None:
+        serial = b"PROMPT\nfirst\nPROMPT\nNEVER ASKED\nREADY\nSHUTDOWN\n"
+        received = bytearray()
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "vars.fd").write_bytes(b"vars")
+            (root / "guest-serial.log").write_bytes(serial)
+            readers = []
+
+            def factory(command: list[str], **_kwargs: object) -> _Process:
+                chardev = command[command.index("-chardev") + 1]
+                input_path = dict(option.split("=", 1) for option in chardev.split(",")[1:])["input-path"]
+                readers.append(os.open(input_path, os.O_RDONLY | os.O_NONBLOCK))
+                return _Process()
+
+            with (
+                mock.patch.dict("os.environ", {"TEST_TMPDIR": directory}, clear=True),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                boot_test._boot(
+                    "image.raw",
+                    "qemu",
+                    "qemu-data",
+                    boot_test._BootOptions(
+                        firmware_vars=str(root / "vars.fd"),
+                        readiness_marker="READY",
+                        shutdown_markers=("SHUTDOWN",),
+                        serial_input=(("PROMPT", "yes\n"), ("PROMPT", "again\n"), ("LATER", "never\n")),
+                    ),
+                    boot_test._BootHost(
+                        process_factory=factory,
+                        qmp_handshake=lambda *_args: None,
+                        sleep=lambda _seconds: None,
+                    ),
+                )
+            with contextlib.suppress(BlockingIOError):
+                while chunk := os.read(readers[0], 4096):
+                    received += chunk
+            os.close(readers[0])
+        self.assertEqual(b"yes\nagain\n", bytes(received))
+
+    def test_serial_input_is_attached_only_when_configured(self) -> None:
+        command = self._lifecycle_boot(b"READY\nSHUTDOWN\n")
+        self.assertNotIn("input-path", command[command.index("-chardev") + 1])
+
+    def _phase_host(
+        self, commands: list[list[str]], guest: Callable[[str, pathlib.Path, list[str]], None]
+    ) -> boot_test._BootHost:
+        """Returns a host whose fake QEMU logs its phase's readiness, calls guest, and records its command."""
+
+        def factory(command: list[str], cwd: pathlib.Path, **_kwargs: object) -> _Process:
+            commands.append(command)
+            phase = pathlib.Path(cwd).name
+            (pathlib.Path(cwd) / "guest-serial.log").write_bytes(phase.encode() + b" READY\nSHUTDOWN\n")
+            guest(phase, pathlib.Path(cwd), command)
+            return _Process()
+
+        return boot_test._BootHost(
+            process_factory=factory,
+            qmp_handshake=lambda *_args: None,
+            sleep=lambda _seconds: None,
+        )
+
+    def _make_temporary_directory(self) -> pathlib.Path:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return pathlib.Path(directory.name)
+
+    def _add_test_options(self, phase: boot_test._Phase, variables: pathlib.Path) -> boot_test._Phase:
+        """Returns phase with the variable store template, the readiness marker of _phase_host, and its shutdown."""
+        return dataclasses.replace(
+            phase,
+            options=dataclasses.replace(
+                phase.options,
+                firmware_vars=str(variables),
+                readiness_marker=phase.name + " READY",
+                shutdown_markers=("SHUTDOWN",),
+            ),
+        )
+
+    def _boot_phases(
+        self,
+        phases: Iterable[boot_test._Phase],
+        target_disks: Iterable[boot_test._TargetDisk],
+        guest: Callable[[str, pathlib.Path, list[str]], None] = lambda *_args: None,
+        expected_failure: str | None = None,
+    ) -> tuple[list[list[str]], pathlib.Path]:
+        """Boots phases whose fake QEMU calls guest with the phase name, scratch directory and command.
+
+        Returns the commands and the outputs directory. With expected_failure, the test must fail with it.
+        """
+        directory = self._make_temporary_directory()
+        outputs = directory / "outputs"
+        (directory / "vars.fd").write_bytes(b"template")
+        commands: list[list[str]] = []
+        stderr = io.StringIO()
+        with (
+            mock.patch.dict(
+                "os.environ",
+                {"TEST_TMPDIR": str(directory), "TEST_UNDECLARED_OUTPUTS_DIR": str(outputs)},
+                clear=True,
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(stderr),
+            self.assertRaises(SystemExit) if expected_failure else contextlib.nullcontext(),
+        ):
+            boot_test._boot_phases(
+                "image.raw",
+                "qemu",
+                "qemu-data",
+                [self._add_test_options(phase, directory / "vars.fd") for phase in phases],
+                tuple(target_disks),
+                self._phase_host(commands, guest),
+            )
+        self.assertIn(expected_failure or "", stderr.getvalue())
+        return commands, outputs
+
+    def test_target_disks_are_sparse_disks_behind_root_ports_in_their_slots(self) -> None:
+        sizes = {}
+
+        def guest(_phase: str, scratch: pathlib.Path, _command: list[str]) -> None:
+            for disk in ("target", "spare"):
+                path = scratch.parent / "disks" / (disk + ".raw")
+                sizes[disk] = (path.stat().st_size, path.stat().st_blocks)
+
+        commands, _ = self._boot_phases(
+            [boot_test._Phase("install", boot_test._BootOptions(), target_disks=("target", "spare"))],
+            [boot_test._TargetDisk("target", 4 << 20, 6, "nvme"), boot_test._TargetDisk("spare", 8 << 20, 0x1E)],
+            guest,
+        )
+        command = commands[0]
+        start = command.index("-device")
+        disk_path = command[start + 3].split("file=")[1]
+        self.assertEqual(
+            [
+                "-device",
+                "pcie-root-port,id=target-port,bus=pcie.0,chassis=6,addr=06.0",
+                "-drive",
+                "if=none,id=target,format=raw,discard=unmap,detect-zeroes=unmap,file=" + disk_path,
+                "-device",
+                "nvme,drive=target,bus=target-port,serial=target",
+                "-device",
+                "pcie-root-port,id=spare-port,bus=pcie.0,chassis=30,addr=1e.0",
+                "-drive",
+                "if=none,id=spare,format=raw,discard=unmap,detect-zeroes=unmap,file="
+                + disk_path[: -len("target.raw")]
+                + "spare.raw",
+                "-device",
+                "virtio-blk-pci,drive=spare,bus=spare-port,serial=spare",
+            ],
+            command[start : start + 12],
+        )
+        self.assertTrue(disk_path.endswith("/disks/target.raw"))
+        self.assertEqual((4 << 20, 0), sizes["target"])
+        self.assertEqual((8 << 20, 0), sizes["spare"])
+        # Root ports come before the devices that QEMU places in the first free slots, such as the image's.
+        self.assertLess(start, command.index("if=virtio,format=raw,snapshot=on,file=" + os.path.abspath("image.raw")))
+
+    def test_phases_keep_target_disks_and_firmware_variables_and_check_disks_in_between(self) -> None:
+        events: list[tuple[str, object, bytes]] = []
+
+        def guest(phase: str, scratch: pathlib.Path, _command: list[str]) -> None:
+            variables, disk = scratch.parent / "firmware-vars.fd", scratch.parent / "disks" / "target.raw"
+            events.append((phase, variables.read_bytes(), disk.read_bytes()[:5]))
+            for path in (variables, disk):
+                with open(path, "r+b") as file:
+                    file.write(phase.encode())
+
+        def check(disks: Mapping[str, pathlib.Path]) -> None:
+            events.append(("check", sorted(disks), disks["target"].read_bytes()[:5]))
+
+        usb = boot_test._BootOptions(disk_interface="usb")
+        commands, outputs = self._boot_phases(
+            [
+                boot_test._Phase("first", usb, boot_image=True, target_disks=("target", "spare"), check=check),
+                boot_test._Phase("second", usb, boot_image=False, target_disks=("target",)),
+            ],
+            [boot_test._TargetDisk("target", 1 << 20, 6), boot_test._TargetDisk("spare", 1 << 20, 7)],
+            guest,
+        )
+        self.assertEqual(
+            [
+                ("first", b"template", b"\0" * 5),
+                ("check", ["spare", "target"], b"first"),
+                ("second", b"firstate", b"first"),
+            ],
+            events,
+        )
+        self.assertIn("usb-storage,bus=xhci.0,drive=image,removable=on", commands[0])
+        second = " ".join(commands[1])
+        self.assertNotIn("image.raw", second)
+        self.assertNotIn("qemu-xhci", second)
+        self.assertNotIn("spare", second)
+        self.assertIn("virtio-blk-pci,drive=target,bus=target-port,serial=target", commands[1])
+        for phase in ("first", "second"):
+            self.assertIn(phase + " READY", (outputs / phase / "guest-serial.log").read_text())
+
+    def test_failed_disk_check_ends_the_test_before_the_next_phase(self) -> None:
+        def check(_disks: Mapping[str, pathlib.Path]) -> None:
+            raise ValueError("target disk has no partition table")
+
+        commands, _ = self._boot_phases(
+            [
+                boot_test._Phase("first", boot_test._BootOptions(), True, ("target",), check),
+                boot_test._Phase("second", boot_test._BootOptions(), False, ("target",)),
+            ],
+            [boot_test._TargetDisk("target", 1 << 20, 6)],
+            expected_failure="TARGET_DISK_FAILURE: target disk has no partition table",
+        )
+        self.assertEqual(1, len(commands))
+
+    def test_disk_expectations_compare_partition_labels_and_require_blank_disks(self) -> None:
+        root = self._make_temporary_directory()
+        (root / "target.raw").write_bytes(partition_metadata_test.image())
+        with open(root / "blank.raw", "wb") as blank:
+            blank.truncate(1 << 20)
+        (root / "written.raw").write_bytes(b"\0" * 4096 + b"x")
+        disks = {name: root / (name + ".raw") for name in ("target", "blank", "written")}
+        check = boot_test._make_disk_check({"target": ("root-x86-64",)}, ("blank",))
+        check(disks)
+        for expectations, error in (
+            (
+                ({"target": ("esp", "root-x86-64")}, ()),
+                r"target disk 'target' has partitions \['root-x86-64'\], expected \['esp', 'root-x86-64'\]",
+            ),
+            (({"blank": ()}, ()), "target disk 'blank' has no valid GPT"),
+            (({}, ("written",)), "target disk 'written' is not blank: it has data at byte 4096"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                boot_test._make_disk_check(*expectations)(disks)
+
+    def test_phases_from_config_give_each_phase_its_markers_disks_input_and_check(self) -> None:
+        options = boot_test._BootOptions(readiness_marker="DEFAULT", disk_interface="usb")
+        install, installed = boot_test._parse_phases(
+            {
+                "phases": [
+                    {
+                        "name": "install",
+                        "boot_image": True,
+                        "target_disks": ["target", "spare"],
+                        "readiness_marker": "INSTALLED",
+                        "progress_markers": ["COPYING"],
+                        "serial_input": [["type yes", "yes\n"]],
+                        "expect_blank": ["spare"],
+                    },
+                    {"name": "installed", "boot_image": False, "target_disks": ["target"], "readiness_marker": "UP"},
+                ]
+            },
+            options,
+        )
+        self.assertEqual(
+            ("install", True, ("target", "spare")), (install.name, install.boot_image, install.target_disks)
+        )
+        self.assertEqual(
+            ("INSTALLED", ("COPYING",)), (install.options.readiness_marker, install.options.progress_markers)
+        )
+        self.assertEqual((("type yes", "yes\n"),), install.options.serial_input)
+        self.assertEqual("usb", install.options.disk_interface)
+        self.assertIsNotNone(install.check)
+        self.assertEqual(
+            ("installed", False, ("target",)), (installed.name, installed.boot_image, installed.target_disks)
+        )
+        self.assertEqual(
+            ("UP", (), ()),
+            (installed.options.readiness_marker, installed.options.progress_markers, installed.options.serial_input),
+        )
+        self.assertIsNone(installed.check)
 
     def test_config_is_json_and_preserves_exact_markers(self) -> None:
         value = json.dumps(

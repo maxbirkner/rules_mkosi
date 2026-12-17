@@ -1,37 +1,14 @@
-"""Minimal PE/COFF binaries and ESP disk images for the Secure Boot tests."""
+"""ESP disk images for the Secure Boot tests."""
 
 import json
 import pathlib
 import shutil
-import struct
 from collections.abc import Callable, Mapping
 
 ESP_TYPE_GUID = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 # The ESP starts at 1 MiB and is followed by 1 MiB of nonzero bytes that must survive any ESP rewrite.
 ESP_OFFSET = 1 << 20
 TRAILER = b"\xa5" * (1 << 20)
-
-
-def minimal_pe(marker: bytes = b"requested UKI") -> bytes:
-    data = bytearray(0x400)
-    data[:2] = b"MZ"
-    struct.pack_into("<I", data, 0x3C, 0x80)
-    data[0x80:0x84] = b"PE\0\0"
-    struct.pack_into("<HHIIIHH", data, 0x84, 0x8664, 1, 0, 0, 0, 0xF0, 0x22)
-    optional = 0x98
-    struct.pack_into("<H", data, optional, 0x20B)
-    struct.pack_into("<I", data, optional + 16, 0x1000)
-    struct.pack_into("<Q", data, optional + 24, 0x400000)
-    struct.pack_into("<II", data, optional + 32, 0x1000, 0x200)
-    struct.pack_into("<I", data, optional + 56, 0x2000)
-    struct.pack_into("<I", data, optional + 60, 0x200)
-    struct.pack_into("<H", data, optional + 68, 10)
-    struct.pack_into("<I", data, optional + 108, 16)
-    section = optional + 0xF0
-    data[section : section + 8] = b".linux\0\0"
-    struct.pack_into("<IIII", data, section + 8, 0x200, 0x1000, 0x200, 0x200)
-    data[0x200 : 0x200 + len(marker)] = marker
-    return bytes(data)
 
 
 def disk_with_esp(

@@ -10,6 +10,7 @@ os.environ["PATH"] = ""
 import contextlib
 import dataclasses
 import errno
+import functools
 import pathlib
 import runpy
 import shlex
@@ -18,14 +19,14 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, BinaryIO, NoReturn, TypeAlias
 
 _load_sibling = runpy.run_path(str(pathlib.Path(__file__).with_name("sibling_loader.py")))["load_sibling"]
 if TYPE_CHECKING:
     from _typeshed import StrPath
 
-    from mkosi.private import diagnostics
+    from mkosi.private import diagnostics, partition_metadata
 else:
     diagnostics = _load_sibling(__file__, "diagnostics")
 
@@ -108,32 +109,26 @@ def _actual_boot_evidence(
     return _bounded_content(b"\n".join(output) + b"\n", limit)
 
 
-def _export_boot_logs(
-    serial_log: StrPath,
-    firmware_log: StrPath,
-    qemu_log: StrPath,
-    diagnostic_bytes: int,
-    markers: Iterable[str] = (),
-    accelerator: str | None = None,
-) -> None:
+def _export_boot_logs(files: _BootFiles, markers: Iterable[str] = (), accelerator: str | None = None) -> None:
+    """Writes bounded copies of the logs of one boot to files.outputs in the test's undeclared outputs."""
     output_directory = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR")
     if not output_directory:
         return
-    destination = pathlib.Path(output_directory)
+    destination = pathlib.Path(output_directory) / files.outputs
     try:
         destination.mkdir(parents=True, exist_ok=True)
-        limit = min(diagnostic_bytes, 256 * 1024)
-        serial = _read_log(serial_log)
-        firmware = _read_log(firmware_log)
+        limit = min(files.diagnostic_bytes, 256 * 1024)
+        serial = _read_log(files.serial_log)
+        firmware = _read_log(files.firmware_log)
         for name, content in (
             ("guest-serial.log", serial),
             ("firmware.log", firmware),
-            ("qemu.log", _read_log(qemu_log)),
+            ("qemu.log", _read_log(files.qemu_log)),
             ("boot-evidence.log", _actual_boot_evidence(firmware, serial, limit, markers, accelerator)),
         ):
             (destination / name).write_bytes(_bounded_content(content, limit))
         # http_share.py logs the requests of http_shares next to the serial log.
-        http_log = pathlib.Path(serial_log).with_name(HTTP_LOG)
+        http_log = files.scratch / HTTP_LOG
         if http_log.exists():
             (destination / HTTP_LOG).write_bytes(_bounded_content(_read_log(http_log), limit))
     except OSError as error:
@@ -414,18 +409,31 @@ def _stop_process(process: subprocess.Popen[bytes], timeout: float = 5) -> bool:
 
 @dataclasses.dataclass(frozen=True)
 class _BootFiles:
-    """Scratch files of one boot and the bounded diagnostics that report them."""
+    """Scratch files of one boot and the bounded diagnostics that report them.
+
+    The UEFI variables and the target disks live in state, which several boots of one test share, and default to
+    scratch. The logs of the boot go to the subdirectory outputs of the test's undeclared outputs.
+    """
 
     scratch: pathlib.Path
     diagnostic_bytes: int
+    state: pathlib.Path | None = None
+    outputs: str = ""
 
     @property
     def vars_copy(self) -> pathlib.Path:
-        return self.scratch / "firmware-vars.fd"
+        return (self.state or self.scratch) / "firmware-vars.fd"
+
+    def target_disk(self, name: str) -> pathlib.Path:
+        return (self.state or self.scratch) / "disks" / (name + ".raw")
 
     @property
     def serial_log(self) -> pathlib.Path:
         return self.scratch / "guest-serial.log"
+
+    @property
+    def serial_input(self) -> pathlib.Path:
+        return self.scratch / "guest-serial.in"
 
     @property
     def qemu_log(self) -> pathlib.Path:
@@ -463,6 +471,8 @@ class _BootOptions:
     firmware_vars: str | None = None
     firmware: str | None = None
     firmware_kind: str = ""
+    # The interface of the booted image: a QEMU -drive interface such as virtio, or usb for a removable USB drive on an
+    # xHCI controller.
     disk_interface: str = "virtio"
     accelerator_args: tuple = ()
     # Attach the character device serial0 as the guest's first serial port: an ISA port on amd64, the default PL011 on
@@ -471,6 +481,9 @@ class _BootOptions:
     kernel_preflight: str | None = None
     readiness_marker: str = ""
     progress_markers: tuple = ()
+    # (marker, text) pairs: once marker appears on the serial console after the previous pair's marker, and before
+    # readiness, text is typed into it.
+    serial_input: tuple[tuple[str, str], ...] = ()
     expected_failure_marker: str = ""
     stop_after_readiness: bool = False
     allow_reboot: bool = False
@@ -496,10 +509,100 @@ class _BootHost:
 _HOST = _BootHost()
 
 
+@dataclasses.dataclass(frozen=True)
+class _TargetDisk:
+    """A blank, writable disk behind its own PCI Express root port in a declared slot of the root bus pcie.0.
+
+    The root port's address, 0000:00:<slot>.0, is the stable part of the disk's udev DEVPATH; the bus number of the
+    disk behind it depends on the other bridges. interface is the disk's controller, virtio or nvme.
+    """
+
+    name: str
+    size_bytes: int
+    pci_slot: int
+    interface: str = "virtio"
+
+
+@dataclasses.dataclass(frozen=True)
+class _Phase:
+    """One boot of a multi-phase test, which keeps the target disks and the UEFI variables of the boots before it.
+
+    check runs on the host after the guest powered off, with the paths of all target disks by name, and raises
+    ValueError or OSError if they are not as expected.
+    """
+
+    name: str
+    options: _BootOptions
+    boot_image: bool = True
+    target_disks: tuple[str, ...] = ()
+    check: Callable[[Mapping[str, pathlib.Path]], None] | None = None
+
+
+def _escape_option(value: str) -> str:
+    """Returns value for a QEMU option list, in which ',,' is a literal comma."""
+    return value.replace(",", ",,")
+
+
+_DISK_CONTROLLERS = {"nvme": "nvme", "virtio": "virtio-blk-pci"}
+
+
+def _build_target_disk_arguments(files: _BootFiles, disks: Iterable[_TargetDisk]) -> list[str]:
+    """Returns the QEMU arguments that attach each disk through its controller behind its own root port.
+
+    The controller reports the disk's name as its serial number. The guest's writes of zeros become holes, so that
+    the disk files stay sparse.
+    """
+    arguments: list[str] = []
+    for disk in disks:
+        arguments += [
+            "-device",
+            "pcie-root-port,id={0}-port,bus=pcie.0,chassis={1},addr={1:02x}.0".format(disk.name, disk.pci_slot),
+            "-drive",
+            "if=none,id={},format=raw,discard=unmap,detect-zeroes=unmap,file={}".format(
+                disk.name, _escape_option(str(files.target_disk(disk.name)))
+            ),
+            "-device",
+            "{0},drive={1},bus={1}-port,serial={1}".format(_DISK_CONTROLLERS[disk.interface], disk.name),
+        ]
+    return arguments
+
+
+def _build_image_arguments(image: str | None, disk_interface: str) -> list[str]:
+    """Returns the QEMU arguments that attach a writable snapshot of image, which leaves the file unchanged."""
+    if image is None:
+        return []
+    if disk_interface == "usb":
+        return [
+            "-device",
+            "qemu-xhci,id=xhci",
+            "-drive",
+            "if=none,id=image,format=raw,snapshot=on,file=%s" % image,
+            "-device",
+            "usb-storage,bus=xhci.0,drive=image,removable=on",
+        ]
+    return ["-drive", "if=%s,format=raw,snapshot=on,file=%s" % (disk_interface, image)]
+
+
+def _build_serial_chardev(files: _BootFiles, options: _BootOptions) -> str:
+    """Returns the character device serial0, which logs to a file and reads the input of serial_input from a FIFO."""
+    chardev = "file,id=serial0,path=%s" % files.serial_log
+    if options.serial_input:
+        chardev += ",input-path=%s" % _escape_option(str(files.serial_input))
+    return chardev
+
+
 def _qemu_command(
-    files: _BootFiles, image: str, qemu: str, system_data: str, options: _BootOptions, share_arguments: list[str]
+    files: _BootFiles,
+    image: str | None,
+    qemu: str,
+    system_data: str,
+    options: _BootOptions,
+    device_arguments: list[str],
 ) -> list[str]:
-    """Returns the QEMU command line; options carries absolute firmware paths."""
+    """Returns the QEMU command line; options carries absolute firmware paths.
+
+    device_arguments come first, so that devices in declared PCI slots get them before QEMU places the image.
+    """
     expanded_arguments = [
         argument.replace("{firmware_code}", options.firmware_code or "")
         .replace("{firmware_vars}", str(files.vars_copy))
@@ -520,15 +623,11 @@ def _qemu_command(
             "-nographic",
         ]
         + ([] if options.allow_reboot else ["-no-reboot"])
-        + share_arguments
-        + ["-chardev", "file,id=serial0,path=%s" % files.serial_log]
+        + device_arguments
+        + ["-chardev", _build_serial_chardev(files, options)]
         + list(options.serial_args)
-        + [
-            "-qmp",
-            "unix:%s,server=on,wait=off" % _QMP_SOCKET,
-            "-drive",
-            "if=%s,format=raw,snapshot=on,file=%s" % (options.disk_interface, image),
-        ]
+        + ["-qmp", "unix:%s,server=on,wait=off" % _QMP_SOCKET]
+        + _build_image_arguments(image, options.disk_interface)
     )
 
 
@@ -650,17 +749,47 @@ def _fail_readiness_timeout(files: _BootFiles, observation: _SerialObservation, 
     files.fail(timeout_kind, "did not observe exact serial marker %r" % missing_marker)
 
 
+class _SerialInput:
+    """Types the text of each (marker, text) pair into the serial console once, after its marker appears in order."""
+
+    def __init__(self, pairs: Sequence[tuple[str, str]], descriptor: int | None) -> None:
+        self._pairs = pairs
+        self._descriptor = descriptor
+        self._next = 0
+        self._offset = 0
+
+    def answer_prompts(self, serial: bytes) -> None:
+        """Types the text of every pair whose marker serial now contains after the marker of the previous pair."""
+        while self._next < len(self._pairs):
+            marker, text = self._pairs[self._next]
+            found = serial.find(marker.encode(), self._offset)
+            if found < 0:
+                return
+            if self._descriptor is not None:
+                data = text.encode()
+                while data:
+                    data = data[os.write(self._descriptor, data) :]
+            self._offset = found + len(marker.encode())
+            self._next += 1
+
+
 def _await_readiness(
     files: _BootFiles,
     process: subprocess.Popen[bytes],
     readiness: _Readiness,
     monotonic: Callable[[], float],
     sleep: Callable[[float], None],
+    serial_input: _SerialInput | None = None,
 ) -> bool:
-    """Polls the serial log until readiness; returns True when the test already finished and QEMU was stopped."""
+    """Polls the serial log until readiness; returns True when the test already finished and QEMU was stopped.
+
+    serial_input answers the prompts that appear before readiness.
+    """
     deadline = monotonic() + readiness.timeout_seconds
     while True:
         observation = _observe(files, readiness)
+        if serial_input:
+            serial_input.answer_prompts(observation.serial)
         if readiness.expected_failure_marker:
             if _expected_failure_observed(files, observation, readiness.expected_failure_marker):
                 _stop_process(process)
@@ -724,23 +853,54 @@ def _validate_deadlines(**deadlines: float) -> None:
             raise ValueError("%s must be positive, got %r" % (name, seconds))
 
 
-def _boot(image: str, qemu: str, system_data: str, options: _BootOptions, host: _BootHost = _HOST) -> None:
-    _validate_deadlines(
-        boot_timeout_seconds=options.boot_timeout_seconds,
-        qmp_initialization_timeout_seconds=options.qmp_initialization_timeout_seconds,
-        shutdown_timeout_seconds=options.shutdown_timeout_seconds,
-    )
-    scratch = pathlib.Path(os.environ.get("TEST_TMPDIR", "boot-test-state"))
-    scratch.mkdir(parents=True, exist_ok=True)
-    files = _BootFiles(scratch, options.diagnostic_bytes)
-    options = dataclasses.replace(
+def _make_firmware_absolute(options: _BootOptions) -> _BootOptions:
+    return dataclasses.replace(
         options,
         firmware_code=_absolute_or_none(options.firmware_code),
         firmware_vars=_absolute_or_none(options.firmware_vars),
         firmware=_absolute_or_none(options.firmware),
     )
-    markers = (*options.progress_markers, options.readiness_marker)
-    readiness = _Readiness(
+
+
+def _prepare_state(files: _BootFiles, options: _BootOptions, target_disks: Iterable[_TargetDisk]) -> None:
+    """Runs the kernel preflight and creates the UEFI variable store and the blank, sparse target disks of a test."""
+    if options.kernel_preflight:
+        diagnostics.run_kernel_preflight(options.kernel_preflight, "QEMU boot test")
+    if options.firmware_vars:
+        shutil.copyfile(options.firmware_vars, files.vars_copy)
+        files.vars_copy.chmod(0o600)
+    for disk in target_disks:
+        path = files.target_disk(disk.name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "wb") as blank:
+            blank.truncate(disk.size_bytes)
+
+
+@contextlib.contextmanager
+def _open_serial_input(files: _BootFiles, options: _BootOptions) -> Iterator[int | None]:
+    """Creates the FIFO from which QEMU reads serial input and yields a descriptor that keeps it open for writing.
+
+    Yields None without serial_input.
+    """
+    if not options.serial_input:
+        yield None
+        return
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            files.serial_input.unlink()
+        os.mkfifo(files.serial_input, 0o600)
+        # Opening a FIFO for reading and writing does not wait for QEMU to open it for reading.
+        descriptor = os.open(files.serial_input, os.O_RDWR)
+    except OSError as error:
+        files.fail("SERIAL_INPUT_FAILURE", str(error), include_firmware_log=False)
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def _make_readiness(options: _BootOptions) -> _Readiness:
+    return _Readiness(
         options.readiness_marker,
         tuple(options.progress_markers),
         options.expected_failure_marker,
@@ -748,88 +908,260 @@ def _boot(image: str, qemu: str, system_data: str, options: _BootOptions, host: 
         options.firmware_kind,
         options.boot_timeout_seconds,
     )
+
+
+@dataclasses.dataclass
+class _Evidence:
+    """What a boot observed for its evidence log, also when it fails."""
+
+    markers: tuple
     accelerator: str | None = None
+
+
+def _run_qemu(
+    files: _BootFiles,
+    options: _BootOptions,
+    host: _BootHost,
+    command: Sequence[str],
+    serial_input: int | None,
+    evidence: _Evidence,
+) -> None:
+    """Runs QEMU until the guest is ready and powered off, typing serial_input, and records the accelerator."""
+    with open(files.qemu_log, "wb") as output:
+        process = _start_qemu(files, host.process_factory, command, output)
+        try:
+            evidence.accelerator = _initialize_qmp(
+                files,
+                process,
+                host.qmp_handshake,
+                options.qmp_initialization_timeout_seconds,
+                host.monotonic,
+                host.sleep,
+            )
+            print("QEMU accelerator: {}".format(evidence.accelerator or "unknown"), flush=True)
+            answers = _SerialInput(options.serial_input, serial_input)
+            if _await_readiness(files, process, _make_readiness(options), host.monotonic, host.sleep, answers):
+                return
+            _await_clean_shutdown(files, process, options.shutdown_markers, options.shutdown_timeout_seconds)
+            _print_boot_evidence(files, evidence.markers, evidence.accelerator)
+        finally:
+            _ensure_stopped(files, process)
+
+
+def _run_boot(
+    files: _BootFiles, options: _BootOptions, host: _BootHost, prepare_command: Callable[[], list[str]]
+) -> None:
+    """Boots once in files.scratch with the command of prepare_command and exports the logs, also when it fails."""
+    files.scratch.mkdir(parents=True, exist_ok=True)
+    evidence = _Evidence((*options.progress_markers, options.readiness_marker))
     try:
-        if options.kernel_preflight:
-            diagnostics.run_kernel_preflight(options.kernel_preflight, "QEMU boot test")
-        if options.firmware_vars:
-            shutil.copyfile(options.firmware_vars, files.vars_copy)
-            files.vars_copy.chmod(0o600)
-        command = _qemu_command(
-            files,
-            os.path.abspath(image),
-            os.path.abspath(qemu),
-            os.path.abspath(system_data),
-            options,
-            _share_arguments(files, options),
-        )
-        with open(files.qemu_log, "wb") as output:
-            process = _start_qemu(files, host.process_factory, command, output)
-            try:
-                accelerator = _initialize_qmp(
-                    files,
-                    process,
-                    host.qmp_handshake,
-                    options.qmp_initialization_timeout_seconds,
-                    host.monotonic,
-                    host.sleep,
-                )
-                print("QEMU accelerator: {}".format(accelerator or "unknown"), flush=True)
-                if _await_readiness(files, process, readiness, host.monotonic, host.sleep):
-                    return
-                _await_clean_shutdown(files, process, options.shutdown_markers, options.shutdown_timeout_seconds)
-                _print_boot_evidence(files, markers, accelerator)
-            finally:
-                _ensure_stopped(files, process)
+        command = prepare_command()
+        with _open_serial_input(files, options) as serial_input:
+            _run_qemu(files, options, host, command, serial_input, evidence)
     finally:
-        _export_boot_logs(
-            files.serial_log, files.firmware_log, files.qemu_log, options.diagnostic_bytes, markers, accelerator
-        )
+        _export_boot_logs(files, evidence.markers, evidence.accelerator)
         with contextlib.suppress(FileNotFoundError):
-            (scratch / _QMP_SOCKET).unlink()
+            (files.scratch / _QMP_SOCKET).unlink()
+
+
+@dataclasses.dataclass(frozen=True)
+class _Machine:
+    """The executables, image, and target disks that every phase of a test boots with."""
+
+    qemu: str
+    system_data: str
+    image: str
+    target_disks: Sequence[_TargetDisk] = ()
+
+
+def _prepare_phase(
+    files: _BootFiles, machine: _Machine, phase: _Phase, options: _BootOptions, first: bool
+) -> list[str]:
+    """Prepares the test's state in its first phase and returns the QEMU command of phase."""
+    if first:
+        _prepare_state(files, options, machine.target_disks)
+    disks = {disk.name: disk for disk in machine.target_disks}
+    return _qemu_command(
+        files,
+        machine.image if phase.boot_image else None,
+        machine.qemu,
+        machine.system_data,
+        options,
+        _build_target_disk_arguments(files, [disks[name] for name in phase.target_disks])
+        + _share_arguments(files, options),
+    )
+
+
+def _boot(image: str, qemu: str, system_data: str, options: _BootOptions, host: _BootHost = _HOST) -> None:
+    _boot_phases(image, qemu, system_data, (_Phase("", options),), host=host)
+
+
+def _boot_phases(
+    image: str,
+    qemu: str,
+    system_data: str,
+    phases: Sequence[_Phase],
+    target_disks: Sequence[_TargetDisk] = (),
+    host: _BootHost = _HOST,
+) -> None:
+    """Boots each phase in its own QEMU process, keeping the target disks and the UEFI variables across phases.
+
+    The first phase runs the kernel preflight and copies the UEFI variable store; a named phase keeps its scratch
+    files, and the test outputs its logs, in a directory of that name. A phase's check runs after it passed, and a
+    failed check ends the test.
+    """
+    for phase in phases:
+        _validate_deadlines(
+            boot_timeout_seconds=phase.options.boot_timeout_seconds,
+            qmp_initialization_timeout_seconds=phase.options.qmp_initialization_timeout_seconds,
+            shutdown_timeout_seconds=phase.options.shutdown_timeout_seconds,
+        )
+    scratch = pathlib.Path(os.environ.get("TEST_TMPDIR", "boot-test-state"))
+    machine = _Machine(os.path.abspath(qemu), os.path.abspath(system_data), os.path.abspath(image), target_disks)
+    for index, phase in enumerate(phases):
+        options = _make_firmware_absolute(phase.options)
+        files = _BootFiles(scratch / phase.name, options.diagnostic_bytes, scratch, phase.name)
+        _run_boot(files, options, host, functools.partial(_prepare_phase, files, machine, phase, options, index == 0))
+        if phase.check:
+            try:
+                phase.check({disk.name: files.target_disk(disk.name) for disk in target_disks})
+            except (OSError, ValueError) as error:
+                files.fail("TARGET_DISK_FAILURE", str(error), include_firmware_log=False)
+
+
+def _find_first_data_offset(path: StrPath) -> int | None:
+    """Returns the offset of the first byte of a sparse file that is not zero, or None if there is none."""
+    with open(path, "rb") as disk:
+        descriptor = disk.fileno()
+        size = os.fstat(descriptor).st_size
+        offset = 0
+        while offset < size:
+            try:
+                data = os.lseek(descriptor, offset, os.SEEK_DATA)
+            except OSError as error:
+                if error.errno == errno.ENXIO:
+                    return None
+                raise
+            hole = os.lseek(descriptor, data, os.SEEK_HOLE)
+            disk.seek(data)
+            while data < hole:
+                chunk = disk.read(min(1 << 20, hole - data))
+                if not chunk:
+                    break
+                nonzero = chunk.lstrip(b"\0")
+                if nonzero:
+                    return data + len(chunk) - len(nonzero)
+                data += len(chunk)
+            offset = hole
+    return None
+
+
+def _make_disk_check(
+    partition_labels: Mapping[str, Sequence[str]], blank: Iterable[str]
+) -> Callable[[Mapping[str, pathlib.Path]], None]:
+    """Returns a phase check of the target disks by name.
+
+    It requires each disk in blank to hold only zeros, and each disk in partition_labels to have a valid GPT whose
+    partitions have exactly these labels, in table order.
+    """
+
+    def check(disks: Mapping[str, pathlib.Path]) -> None:
+        for name in blank:
+            offset = _find_first_data_offset(disks[name])
+            if offset is not None:
+                raise ValueError("target disk %r is not blank: it has data at byte %d" % (name, offset))
+        metadata = partition_metadata if TYPE_CHECKING else _load_sibling(__file__, "partition_metadata")
+        for name, expected in sorted(partition_labels.items()):
+            try:
+                _, partitions = metadata.read_partitions(disks[name])
+            except ValueError as error:
+                raise ValueError("target disk %r has no valid GPT: %s" % (name, error)) from None
+            labels = [partition["label"] for partition in partitions]
+            if labels != list(expected):
+                raise ValueError("target disk %r has partitions %r, expected %r" % (name, labels, list(expected)))
+
+    return check
 
 
 def _optional_runfile(config: Mapping[str, Any], key: str) -> str | None:
     return _resolve_runfile(config[key]) if config.get(key) else None
 
 
+def _parse_options(config: Mapping[str, Any]) -> _BootOptions:
+    return _BootOptions(
+        qemu_args=config["qemu_args"],
+        firmware_code=_optional_runfile(config, "firmware_code"),
+        firmware_vars=_optional_runfile(config, "firmware_vars"),
+        firmware=_optional_runfile(config, "firmware"),
+        firmware_kind=config.get("firmware_kind", "ovmf"),
+        disk_interface=config.get("disk_interface", "virtio"),
+        accelerator_args=config["accelerator_args"],
+        serial_args=tuple(config.get("serial_args", _BootOptions.serial_args)),
+        kernel_preflight=_resolve_runfile(config["kernel_preflight"]),
+        readiness_marker=config["readiness_marker"],
+        progress_markers=config.get("progress_markers", ()),
+        expected_failure_marker=config.get("expected_failure_marker", ""),
+        stop_after_readiness=config.get("stop_after_readiness", False),
+        allow_reboot=config.get("allow_reboot", False),
+        read_only_shares=[
+            (_resolve_runfile_directory(share["directory"]), share["mount_tag"])
+            for share in config.get("read_only_shares", ())
+        ],
+        http_shares=[
+            (share["path"], [_resolve_runfile_directory(path) for path in share["files"]])
+            for share in config.get("http_shares", ())
+        ],
+        shutdown_markers=config["shutdown_markers"],
+        boot_timeout_seconds=config["boot_timeout_seconds"],
+        qmp_initialization_timeout_seconds=config["qmp_initialization_timeout_seconds"],
+        shutdown_timeout_seconds=config["shutdown_timeout_seconds"],
+        diagnostic_bytes=config["diagnostic_bytes"],
+    )
+
+
+def _parse_phases(config: Mapping[str, Any], options: _BootOptions) -> list[_Phase]:
+    """Returns the phases of a multi-phase configuration, each with options and its own markers and serial input."""
+    phases = []
+    for phase in config["phases"]:
+        partition_labels = phase.get("expect_partition_labels", {})
+        blank = phase.get("expect_blank", ())
+        phases.append(
+            _Phase(
+                phase["name"],
+                dataclasses.replace(
+                    options,
+                    readiness_marker=phase["readiness_marker"],
+                    progress_markers=tuple(phase.get("progress_markers", ())),
+                    serial_input=tuple((marker, text) for marker, text in phase.get("serial_input", ())),
+                ),
+                boot_image=phase["boot_image"],
+                target_disks=tuple(phase["target_disks"]),
+                check=_make_disk_check(partition_labels, blank) if partition_labels or blank else None,
+            )
+        )
+    return phases
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit("usage: boot_test.py CONFIG")
     config = json.loads(pathlib.Path(_resolve_runfile(sys.argv[1])).read_text())
-    _boot(
-        _resolve_runfile(config["image"]),
-        _resolve_runfile(config["qemu"]),
-        _resolve_runfile(config["system_data"]),
-        _BootOptions(
-            qemu_args=config["qemu_args"],
-            firmware_code=_optional_runfile(config, "firmware_code"),
-            firmware_vars=_optional_runfile(config, "firmware_vars"),
-            firmware=_optional_runfile(config, "firmware"),
-            firmware_kind=config.get("firmware_kind", "ovmf"),
-            disk_interface=config.get("disk_interface", "virtio"),
-            accelerator_args=config["accelerator_args"],
-            serial_args=tuple(config.get("serial_args", _BootOptions.serial_args)),
-            kernel_preflight=_resolve_runfile(config["kernel_preflight"]),
-            readiness_marker=config["readiness_marker"],
-            progress_markers=config.get("progress_markers", ()),
-            expected_failure_marker=config.get("expected_failure_marker", ""),
-            stop_after_readiness=config.get("stop_after_readiness", False),
-            allow_reboot=config.get("allow_reboot", False),
-            read_only_shares=[
-                (_resolve_runfile_directory(share["directory"]), share["mount_tag"])
-                for share in config.get("read_only_shares", ())
-            ],
-            http_shares=[
-                (share["path"], [_resolve_runfile_directory(path) for path in share["files"]])
-                for share in config.get("http_shares", ())
-            ],
-            shutdown_markers=config["shutdown_markers"],
-            boot_timeout_seconds=config["boot_timeout_seconds"],
-            qmp_initialization_timeout_seconds=config["qmp_initialization_timeout_seconds"],
-            shutdown_timeout_seconds=config["shutdown_timeout_seconds"],
-            diagnostic_bytes=config["diagnostic_bytes"],
-        ),
+    image = _resolve_runfile(config["image"])
+    qemu = _resolve_runfile(config["qemu"])
+    system_data = _resolve_runfile(config["system_data"])
+    options = _parse_options(config)
+    if "phases" not in config:
+        _boot(image, qemu, system_data, options)
+        return
+    _boot_phases(
+        image,
+        qemu,
+        system_data,
+        _parse_phases(config, options),
+        [
+            _TargetDisk(disk["name"], disk["size_bytes"], disk["pci_slot"], disk["interface"])
+            for disk in config["target_disks"]
+        ],
     )
 
 

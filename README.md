@@ -45,7 +45,7 @@ Add to the root `MODULE.bazel`, using the latest version from the [releases](htt
 bazel_dep(name = "rules_mkosi", version = "0.0.2")
 
 # QEMU binaries used by the mkosi toolchain repository.
-bazel_dep(name = "rules_qemu", version = "0.3.0")
+bazel_dep(name = "rules_qemu", version = "0.4.0")
 qemu = use_extension("@rules_qemu//qemu/extension:qemu.bzl", "qemu")
 use_repo(
     qemu,
@@ -260,11 +260,13 @@ mkosi_image(
 
 A release configuration must resolve `Seed=` and `SourceDateEpoch=` to `release_seed` and `release_source_date_epoch`, and `Distribution=`, `Release=`, and `Snapshot=` to the snapshot's values.
 It may reference only files inside its declared trees.
-Release mode rejects these settings, which could import host state or a network package source:
+Release mode rejects these settings, which could import host state, a network package source, or key material:
 
 - `[Match]` and `[TriggerMatch]` sections, `Incremental=`, and proxies;
 - `ExtraTrees=` and lifecycle scripts (`mkosi.prepare`, `mkosi.build`, `mkosi.postinst`, and the other `*Scripts=` settings);
-- host microcode, host kernel modules, and signing key or certificate settings.
+- host microcode and host kernel modules;
+- signing and encryption keys: `SecureBootKey=`, `SecureBootCertificate=`, `VerityKey=`, `VerityCertificate=`, `SignExpectedPcrKey=`, `SignExpectedPcrCertificate=`, an engine or provider in their `*Source=` settings, `Passphrase=`, and `Key=`, also when they name files inside the declared trees, such as an `mkosi.key` or `mkosi.crt` that mkosi picks up from the configuration directory.
+  Sign release images after the build with [Secure Boot](docs/secure-boot.md) and [sysupdate](docs/sysupdate-ab.md) signing requests instead.
 
 Release images do not keep an APT source; build a new image from a new snapshot to update packages.
 systemd-repart derives an ext4 file system's UUID from `Seed=`, but `mkfs.ext4` picks a random directory hash seed.
@@ -559,6 +561,8 @@ The default is an info-level systemd message on the console, so an image whose k
 
 `qemu_ovmf_boot_test` picks QEMU, the UEFI firmware, the machine, and the serial console by `MkosiImageInfo.architecture`.
 amd64 images boot with OVMF on a `q35` machine with 512 MiB; arm64 images boot with AAVMF on a `virt` machine with 1 GiB and the `max` CPU, and their serial console is `ttyAMA0` (`KernelCommandLine=console=ttyAMA0`).
+512 MiB is too little for a UKI with a large initrd, such as the default mkosi initrd of about 120 MiB in this repository's Debian 13 release test images, with or without Secure Boot: the UKI's EFI stub logs `Failed to load initrd: 0x8000000000000009` and `Out of resources` on the serial console, and the test fails with `READINESS_TIMEOUT` and that serial log.
+Give such guests more memory in `machine_args`, such as `["-machine", "q35", "-m", "2048M"]`, as this repository's release boot tests do.
 Guests of another architecture than the execution platform, such as arm64 guests on Linux x86-64, always run under TCG, so a boot takes tens of seconds instead of a few; the default `moderate` timeout covers a single boot.
 On Linux aarch64, arm64 guests are native: they use KVM where `/dev/kvm` is accessible, on a `virt` machine with the host's GIC version and the `max` CPU.
 `secure_boot = True` supports only amd64 images.
@@ -662,7 +666,7 @@ To select another bootstrap platform, give it the musl constraint, and `@llvm//c
 common --@rules_mkosi//mkosi/toolchain:bootstrap_platform=//platforms:my_static_platform
 ```
 
-Naming the `@llvm//constraints/...` labels in your own platforms, as in the remote-execution example, requires your own `bazel_dep(name = "llvm", version = "0.8.5")` or newer, since a module can only use the repositories of its direct dependencies; inheriting them through `parents` does not.
+Naming the `@llvm//constraints/...` labels in your own platforms, as in the remote-execution example, requires your own `bazel_dep(name = "llvm", version = "0.8.27")` or newer, since a module can only use the repositories of its direct dependencies; inheriting them through `parents` does not.
 The flags affect only the bootstrap executables.
 For a bootstrap platform without the musl constraint, the first registered C/C++ toolchain that matches it builds the executables and must link them statically.
 [`e2e/module_resolution/consumer_isolation`](e2e/module_resolution/consumer_isolation), with a first-priority glibc toolchain of another compiler and its own musl bootstrap platform, [`e2e/module_resolution/rules_cc_first`](e2e/module_resolution/rules_cc_first), with rules_cc's host toolchain ahead of rules_mkosi's registrations, and [`e2e/module_resolution/llvm_consumer`](e2e/module_resolution/llvm_consumer), which pins the `llvm` module and registers its toolchains for its own glibc targets, are working examples.

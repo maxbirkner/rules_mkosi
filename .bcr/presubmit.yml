@@ -17,7 +17,7 @@ bcr_test_module:
     run_tests_bazel9:
       name: "Run stock-runner smoke tests (Bazel 9 compatibility)"
       platform: ${{ platform }}
-      bazel: "9.3.1"
+      bazel: "9.3.3"
       test_flags:
         - "--lockfile_mode=off"
       test_targets:

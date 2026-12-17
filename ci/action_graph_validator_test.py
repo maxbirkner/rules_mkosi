@@ -83,6 +83,9 @@ _COREUTILS = "external/bazel_lib++toolchains+coreutils_linux_amd64/coreutils"
 _MUSL_OBJECTS = "bazel-out/k8-fastbuild/bin/external/llvm+/runtimes/musl"
 _PYTHON = "external/+debian_tools+mkosi_debian_python/python"
 _OBJECT = "bazel-out/k8-fastbuild/bin/external/+debian_tools+mkosi_debian_tools/_objs/launcher_main.o"
+_MODULE_MAP_GENERATOR = (
+    "bazel-out/k8-opt-exec-ST-0/bin/external/llvm+/tools/internal/module-map-generator/module-map-generator"
+)
 
 
 class _PathAction(TypedDict):
@@ -119,6 +122,13 @@ def _managed_actions() -> list[_PathAction]:
         _action("BuildDebianToolsArchive", [_PYTHON, "package_archive.py"], [_PYTHON], ["bazel-out/flat.tar"]),
         _action("CcStrip", [_COMPILER, "-o", "launcher.stripped"], [_COMPILER], ["bazel-out/launcher.stripped"]),
         _action("CppModuleMap", outputs=["bazel-out/launcher.cppmap"]),
+        _action("CppLink", [_COMPILER, "-o", _MODULE_MAP_GENERATOR], [_COMPILER, _OBJECT], [_MODULE_MAP_GENERATOR]),
+        _action(
+            "CppModuleMap",
+            [_MODULE_MAP_GENERATOR, "bazel-out/k8-fastbuild/bin/module_map.modulemap"],
+            [_MODULE_MAP_GENERATOR],
+            ["bazel-out/k8-fastbuild/bin/module_map.modulemap"],
+        ),
         _action("CcStage0Compile", [_COMPILER, "-c", "crt1.c"], [_COMPILER], [f"{_MUSL_OBJECTS}/crt1.o"]),
         _action(
             "CopyFile",
@@ -161,6 +171,7 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(counts["CppCompile"], 1)
         self.assertEqual(counts["CcStrip"], 1)
         self.assertEqual(counts["CopyFile"], 1)
+        self.assertEqual(counts["CppModuleMap"], 2)
 
     def test_rejects_injected_host_helpers(self) -> None:
         cases = [
@@ -168,6 +179,13 @@ class AuditTest(unittest.TestCase):
             ("unexpected executable for CppCompile", "CppCompile", ["/usr/bin/gcc"], ["/usr/bin/gcc"]),
             ("not a declared input: CppLink", "CppLink", [_COMPILER, "-o", "z"], [_OBJECT]),
             ("in-process action starts a process", "FileWrite", ["external/bazel_tools/sh"], []),
+            (
+                "unexpected executable for CppModuleMap",
+                "CppModuleMap",
+                ["/usr/bin/module-map-generator"],
+                ["/usr/bin/module-map-generator"],
+            ),
+            ("not a declared input: CppModuleMap", "CppModuleMap", [_MODULE_MAP_GENERATOR, "x.modulemap"], []),
             (
                 "unexpected executable for CopyFile",
                 "CopyFile",

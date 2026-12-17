@@ -94,9 +94,14 @@ jobs:
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' && matrix.cache-save }}
+          # setup-bazel restores the newest entry whose name matches, and the
+          # images of another Debian snapshot cannot be reused but fill the
+          # runner's disk when rebuilt on top of them, so the name includes the
+          # Debian snapshot locks.
           disk-cache: >-
             ${{ matrix.disk-cache != 'false' &&
-            format('rules-mkosi-{0}-{1}', matrix.bazel, matrix.disk-cache) ||
+            format('rules-mkosi-{0}-{1}-{2}', matrix.bazel, matrix.disk-cache,
+            hashFiles('**/*.lock.json')) ||
             'false' }}
           external-cache: |
             name: qualified-${{ matrix.external-cache }}

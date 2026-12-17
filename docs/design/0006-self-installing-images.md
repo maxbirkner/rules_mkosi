@@ -1,6 +1,6 @@
 # Design: self-installing images
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-16
 - **Issue:** [#265](https://github.com/maxbirkner/rules_mkosi/issues/265)
 
@@ -142,6 +142,36 @@ The existing boot tests boot a read-only snapshot of one disk and only read the 
 `secure_boot = True` runs both phases with the Secure Boot-capable OVMF in setup mode, so that the keys that the medium enrolls are the ones that the target boots with.
 
 Physical hardware is qualified with the existing `uefi-removable-usb` class of the [hardware qualification](../hardware-qualification.md) procedure.
+
+### Phases, USB media and target disks
+
+The building blocks are private: `qemu_ovmf_phases_test` in `mkosi/private/qemu_ovmf_boot_test.bzl` and `_boot_phases` in `mkosi/private/boot_test.py`, which `qemu_ovmf_install_test` builds on.
+`//mkosi/tests:target_disk_boot_test` exercises them with a release that copies itself from a USB drive onto a target disk, see [its configuration](../../mkosi/tests/testdata/target-disk-config/README.md).
+
+- Each phase is its own QEMU process with its own readiness marker, and its logs are in a directory of its name in the test's undeclared outputs.
+  The UEFI variable store and the target disks are copied or created once, in the test's scratch directory, and every phase uses them.
+- A phase attaches the image or not, and any subset of the target disks.
+  `image_interface = "usb"` attaches a writable snapshot of the image as a removable `usb-storage` drive on a `qemu-xhci` controller, which QEMU places in the first free slot of `pcie.0`.
+- A target disk is a sparse file of the declared size behind a virtio-blk or NVMe controller, whose serial number is the disk's name, behind its own `pcie-root-port` in the declared slot of `pcie.0`.
+  QEMU turns writes of zeros into holes, so the files only grow by what the guest writes.
+  On a busy host, QEMU's default `qemu64` CPU and OVMF `edk2-stable202605` sometimes find no boot option on a bootable NVMe disk or hang before the boot manager, while virtio-blk disks boot reliably, so a phase that boots from a target disk uses virtio-blk.
+  The root ports come before every device that QEMU places itself, so they always get their slots.
+- After a phase, a host-side check reads each target disk: `expect_partition_labels` reads the GPT with `partition_metadata.read_partitions`, and `expect_blank` requires a disk to hold only zeros.
+  A failed check ends the test with `TARGET_DISK_FAILURE` before the next phase.
+- `serial_input` types a text into the serial console once a marker appears before readiness, through a FIFO that QEMU's serial character device reads (`input-path=`).
+
+On a `q35` machine with OVMF and Debian 13's kernel 6.12, the disks get these `DEVPATH`s in the guest:
+
+| Device | `DEVPATH` |
+| --- | --- |
+| USB drive, the image | `/devices/pci0000:00/0000:00:01.0/usb2/2-1/2-1:1.0/host6/target6:0:0/6:0:0:0/block/sda` |
+| virtio-blk disk behind the root port in slot 6, with an NVMe disk in slot 7 or alone | `/devices/pci0000:00/0000:00:06.0/0000:01:00.0/virtio0/block/vda` |
+| NVMe disk behind the root port in slot 7, with a virtio-blk disk in slot 6 | `/devices/pci0000:00/0000:00:07.0/0000:02:00.0/nvme/nvme0/nvme0n1` |
+| NVMe disks behind the root ports in slots 6 and 7 | `/devices/pci0000:00/0000:00:06.0/0000:01:00.0/nvme/nvme0/nvme0n1` and `/devices/pci0000:00/0000:00:07.0/0000:02:00.0/nvme/nvme1/nvme1n1` |
+
+The bus number behind a root port follows the order of the root ports, and the names `nvmeN`, `virtioN` and `vdX` follow the order in which the kernel probes the controllers, which is not fixed with several of them.
+So the fixture selects its target with `/devices/pci0000:00/0000:00:06.0/*` and reports it by its PCI function, and only the second phase, with a single disk, expects a full `DEVPATH`.
+The UKI of a Debian 13 release with mkosi's default initrd is about 140 MB, too large for OVMF to load into the 512 MiB that boot tests give amd64 guests by default, so the fixture boots with 2 GiB.
 
 ## Implementation order
 
