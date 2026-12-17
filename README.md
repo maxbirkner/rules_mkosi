@@ -30,7 +30,7 @@ As a consequence, `ForeignUIDRange=yes` is not supported and fails the build.
 | Python for mkosi | 3.14, from rules_python |
 | Debian tools and snapshot | Debian 13, snapshot `20261217T023426Z`, for amd64 and arm64, with a static python-build-standalone Python for each CPU |
 | QEMU | 11.0.0.1, from [rules_qemu](https://github.com/hermeticbuild/rules_qemu); `qemu-system-x86_64`, `qemu-system-aarch64` and the static user-mode `qemu-aarch64` for Linux x86-64 hosts, and both system emulators for Linux aarch64 hosts, from the same [qemu-prebuilt](https://github.com/hermeticbuild/qemu-prebuilt) release |
-| OVMF and AAVMF | `edk2-stable202605-r1` |
+| OVMF and AAVMF | `edk2-stable202611-r1` |
 | SeaBIOS | `rel-1.17.0-0-gb52ca86e094d-prebuilt.qemu.org` |
 
 Supported mkosi versions: 27.1 only, pinned to the commit above.

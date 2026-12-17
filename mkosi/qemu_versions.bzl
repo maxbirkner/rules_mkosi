@@ -26,17 +26,17 @@ QEMU_SYSTEM_AARCH64_ARM64_HOST_SHA256 = "24a231d21b4b580fb939f9689d254a5414433b2
 SEABIOS_VERSION = "rel-1.17.0-0-gb52ca86e094d-prebuilt.qemu.org"
 SEABIOS_SHA256 = "ae6f6aa973aaccc143f57aa960fb035fd9de4daee4ad0cd713322f8c259e7650"
 
-OVMF_VERSION = "edk2-stable202605-r1"
-OVMF_STRIP_PREFIX = "edk2-stable202605-r1-bin"
-OVMF_URL = "https://github.com/rust-osdev/ovmf-prebuilt/releases/download/edk2-stable202605-r1/edk2-stable202605-r1-bin.tar.xz"
-OVMF_SHA256 = "8ae4d2d73161cc2335f5675d3b8b6edfa0642301679764a246940488ea3ce20d"
-OVMF_INTEGRITY = "sha256-iuTS1zFhzCM19WddO4tu36BkIwFnl2SiRpQEiOo84g0="
-OVMF_CODE_SHA256 = "f891b100aecb131adff4c8504cd39cab07b709efeea9be415feb1864a408b2d5"
+OVMF_VERSION = "edk2-stable202611-r1"
+OVMF_STRIP_PREFIX = "edk2-stable202611-r1-bin"
+OVMF_URL = "https://github.com/rust-osdev/ovmf-prebuilt/releases/download/edk2-stable202611-r1/edk2-stable202611-r1-bin.tar.xz"
+OVMF_SHA256 = "b8d88df5e1e8c485b133e704bb8c2bf73b054fb721de6832e8f926319a923554"
+OVMF_INTEGRITY = "sha256-uNiN9eHoxIWxM+cEu4wr9zsFT7ch3mgy6PkmMZqSNVQ="
+OVMF_CODE_SHA256 = "8cea846094969a264c1232d3ca04dd076b0f3eae916cb8603f64a5bf06559b30"
 OVMF_VARS_SHA256 = "5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
-OVMF_SHELL_SHA256 = "045c497402920ae83c8f5f501b48debdeefe2c051c0b778c87b8168b9708f083"
+OVMF_SHELL_SHA256 = "9fdab4acac90ec429c533e8693517b3c44732646df1c67435a459b5fa628c78c"
 
 # The aarch64 UEFI firmware (AAVMF) of the same OVMF archive, for arm64 guests.
-AAVMF_CODE_SHA256 = "96ed22314dbe15d1baa9a7918089dca0f451019cb135b1036692f544b3a82e47"
+AAVMF_CODE_SHA256 = "2d78cf05035e4d39003697e7c82d63ab4ff7226ebf393ad8412bdca335b91c14"
 AAVMF_VARS_SHA256 = "b3b855c5a80310168051164986855692d1bdb06e67619856177965cd87c6774f"
 
 # Secure Boot capable OVMF (Secure Boot and SMM enabled) for qemu_ovmf_boot_test(secure_boot = True), from the Debian
