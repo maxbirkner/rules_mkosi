@@ -12,6 +12,10 @@ if ! grep -Fqx 'import %workspace%/../../../.bazelrc.ci' .bazelrc; then
     echo "$fixture/.bazelrc must import .bazelrc.ci, which retries repository downloads" >&2
     exit 1
 fi
+if ! grep -Fqx 'common --downloader_config=../../../ci/downloader.cfg' .bazelrc; then
+    echo "$fixture/.bazelrc must use ci/downloader.cfg, which mirrors downloads that often fail" >&2
+    exit 1
+fi
 
 link_graph() {
     "$bazel_command" --nosystem_rc --nohome_rc aquery --lockfile_mode="$lockfile_mode" \

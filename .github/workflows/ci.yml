@@ -91,6 +91,8 @@ jobs:
       - name: Set up Bazel
         uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # v0.19.2
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' && matrix.cache-save }}
@@ -530,6 +532,8 @@ jobs:
       - name: Set up Bazel
         uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # v0.19.2
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' }}
@@ -559,6 +563,8 @@ jobs:
       - name: Set up Bazel
         uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # v0.19.2
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' }}
@@ -595,6 +601,8 @@ jobs:
       - name: Set up Bazel
         uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # v0.19.2
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' }}
@@ -665,6 +673,8 @@ jobs:
       - name: Set up Bazel
         uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # v0.19.2
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' }}
@@ -697,6 +707,8 @@ jobs:
       - name: Set up Bazel
         uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # v0.19.2
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' }}
@@ -747,6 +759,8 @@ jobs:
       - name: Set up Bazel
         uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # v0.19.2
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' }}
@@ -773,6 +787,8 @@ jobs:
       - name: Set up Bazel
         uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # v0.19.2
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' }}
