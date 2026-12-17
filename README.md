@@ -260,11 +260,13 @@ mkosi_image(
 
 A release configuration must resolve `Seed=` and `SourceDateEpoch=` to `release_seed` and `release_source_date_epoch`, and `Distribution=`, `Release=`, and `Snapshot=` to the snapshot's values.
 It may reference only files inside its declared trees.
-Release mode rejects these settings, which could import host state or a network package source:
+Release mode rejects these settings, which could import host state, a network package source, or key material:
 
 - `[Match]` and `[TriggerMatch]` sections, `Incremental=`, and proxies;
 - `ExtraTrees=` and lifecycle scripts (`mkosi.prepare`, `mkosi.build`, `mkosi.postinst`, and the other `*Scripts=` settings);
-- host microcode, host kernel modules, and signing key or certificate settings.
+- host microcode and host kernel modules;
+- signing and encryption keys: `SecureBootKey=`, `SecureBootCertificate=`, `VerityKey=`, `VerityCertificate=`, `SignExpectedPcrKey=`, `SignExpectedPcrCertificate=`, an engine or provider in their `*Source=` settings, `Passphrase=`, and `Key=`, also when they name files inside the declared trees, such as an `mkosi.key` or `mkosi.crt` that mkosi picks up from the configuration directory.
+  Sign release images after the build with [Secure Boot](docs/secure-boot.md) and [sysupdate](docs/sysupdate-ab.md) signing requests instead.
 
 Release images do not keep an APT source; build a new image from a new snapshot to update packages.
 systemd-repart derives an ext4 file system's UUID from `Seed=`, but `mkfs.ext4` picks a random directory hash seed.
