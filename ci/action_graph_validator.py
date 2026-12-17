@@ -152,6 +152,13 @@ _SPAWN_EXECUTABLES = {
     "PythonZipper": "external/bazel_tools/tools/zip/zipper/zipper",
     "RunBinary": _LLVM_TOOLS,
 }
+# Actions that may instead run an executable that the build links from source, as a pattern of its bazel-out path. The
+# llvm module's C/C++ toolchain writes the module map of its own headers with such a generator.
+_BUILT_SPAWN_EXECUTABLES = {
+    "CppModuleMap": re.compile(
+        r"bazel-out/[^/]+/bin/external/llvm\+/tools/internal/module-map-generator/module-map-generator"
+    ),
+}
 _REQUIRED_ACTIONS = ("BuildDebianToolsArchive", "CppCompile", "CppLink")
 _INPUT_REPOSITORIES = (
     "bazel_lib++toolchains+",
@@ -223,6 +230,12 @@ def validate_executable(action: Action, input_paths: Collection[str]) -> None:
     """Rejects an action whose mnemonic is not modeled or whose process is not its declared in-build executable."""
     mnemonic = action.get("mnemonic")
     arguments = action.get("arguments", [])
+    if mnemonic in _BUILT_SPAWN_EXECUTABLES and arguments:
+        if not _BUILT_SPAWN_EXECUTABLES[mnemonic].fullmatch(arguments[0]):
+            raise ValueError(f"unexpected executable for {mnemonic}: {arguments[0]}")
+        if arguments[0] not in input_paths:
+            raise ValueError(f"executable is not a declared input: {mnemonic} {arguments[0]}")
+        return
     if mnemonic in _IN_PROCESS_ACTIONS:
         if arguments:
             raise ValueError(f"in-process action starts a process: {mnemonic} {arguments[0]}")

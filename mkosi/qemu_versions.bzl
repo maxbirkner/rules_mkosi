@@ -1,6 +1,6 @@
 """Immutable QEMU and OVMF artifacts used by the test toolchain."""
 
-# rules_qemu 0.3.0 has its own lower bound, but rules_mkosi intentionally
+# rules_qemu 0.4.0 has its own lower bound, but rules_mkosi intentionally
 # exposes the stricter bazel_compatibility floor in MODULE.bazel.
 RULES_QEMU_BAZEL_MIN_VERSION = "7.7.0"
 QEMU_VERSION = "11.0.0.1"

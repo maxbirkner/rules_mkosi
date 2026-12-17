@@ -14,17 +14,17 @@ module(
 # Runtime dependencies. These are minimum versions for module resolution.
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "platforms", version = "1.1.0")
-bazel_dep(name = "rules_cc", version = "0.2.27")
-bazel_dep(name = "rules_python", version = "2.4.6")
-bazel_dep(name = "rules_shell", version = "0.8.0")
-bazel_dep(name = "rules_qemu", version = "0.3.0")
+bazel_dep(name = "rules_cc", version = "0.2.31")
+bazel_dep(name = "rules_python", version = "2.5.2")
+bazel_dep(name = "rules_shell", version = "0.10.0")
+bazel_dep(name = "rules_qemu", version = "0.4.0")
 
-# The static bootstrap executables build with its Linux x86-64 C/C++ toolchain for musl. 0.8.5 is the oldest version
-# whose toolchain works with rules_cc 0.2.27.
-bazel_dep(name = "llvm", version = "0.8.5")
+# The static bootstrap executables build with its Linux x86-64 C/C++ toolchain for musl. 0.8.27 is the version tested
+# with rules_cc 0.2.31; versions before 0.8.5 do not work with rules_cc 0.2.27 or newer.
+bazel_dep(name = "llvm", version = "0.8.27")
 
 # API reference generation and its drift check.
-bazel_dep(name = "bazel_lib", version = "3.2.2", dev_dependency = True)
+bazel_dep(name = "bazel_lib", version = "3.9.0", dev_dependency = True)
 bazel_dep(name = "stardoc", version = "0.8.1", dev_dependency = True)
 
 # bootstrap_binary adds //mkosi/toolchain/bootstrap_cc:all to --extra_toolchains for the bootstrap executables, so it
