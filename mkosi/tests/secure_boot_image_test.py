@@ -11,6 +11,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from types import ModuleType
 
+from mkosi.tests import pe_fixture
+
 sys.path.insert(0, str(Path(__file__).parent))
 import secure_boot_fixtures
 
@@ -99,11 +101,11 @@ class Fixture:
         shutil.rmtree(WORK, ignore_errors=True)
         WORK.mkdir()
         self.boot = WORK / "boot.efi"
-        self.boot.write_bytes(secure_boot_fixtures.minimal_pe(b"systemd-boot"))
+        self.boot.write_bytes(pe_fixture.build_minimal_pe(b"systemd-boot"))
         self.uki = WORK / "uki.efi"
-        self.uki.write_bytes(secure_boot_fixtures.minimal_pe(b"unified kernel image"))
+        self.uki.write_bytes(pe_fixture.build_minimal_pe(b"unified kernel image"))
         self.absent = WORK / "absent.efi"
-        self.absent.write_bytes(secure_boot_fixtures.minimal_pe(b"not on the ESP"))
+        self.absent.write_bytes(pe_fixture.build_minimal_pe(b"not on the ESP"))
         self.signed = {path: WORK / ("signed-" + path.name) for path in (self.boot, self.uki, self.absent)}
         self.certificate, self.keys = _sign("trusted", self.signed.items())
         certificate = self.certificate
