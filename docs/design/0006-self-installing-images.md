@@ -180,7 +180,7 @@ The existing boot tests boot a read-only snapshot of one disk and only read the 
 
 With `expected_failure`, such as `INSTALLER_TARGET_NOT_EMPTY`, the test instead waits for the installer's `rules_mkosi: install failed: <code>:` line and a power-off, requires every target disk and the medium apart from its ESP to be unchanged, and boots nothing else.
 The medium's boot has its own deadline, so the deadlines of both boots are added up rather than one deadline counted twice.
-The root module tests a medium that selects one of two NVMe disks, a medium that refuses a disk with a GPT, an erasing medium that overwrites it, a selector that matches no disk, and an image without systemd-repart; `e2e/smoke` installs its immutable release.
+The root module tests a medium that selects one of two NVMe disks, a medium that refuses a disk with a GPT, an erasing medium that overwrites it, a selector that matches no disk, and an image without systemd-repart; `e2e/smoke` installs its example release (`//example:example_os_install_test`).
 
 `expect_prompt = True` will send the kernel name of a target to the serial console when the prompt appears, so the interactive path has a test too ([#271](https://github.com/maxbirkner/rules_mkosi/issues/271)).
 `secure_boot = True` will run both phases with the Secure Boot-capable OVMF in setup mode, so that the keys that the medium enrolls are the ones that the target boots with; it waits for the enrollment hang of [#292](https://github.com/maxbirkner/rules_mkosi/issues/292).
