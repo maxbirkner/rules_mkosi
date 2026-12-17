@@ -60,6 +60,7 @@ py_test(
     name = "secure_boot_boundary_test",
     timeout = "long",
     srcs = [
+        "pe_fixture.py",
         "secure_boot_boundary_test.py",
         "secure_boot_fixtures.py",
     ],
@@ -84,7 +85,7 @@ py_test(
     name = "secure_boot_signer_test",
     timeout = "long",
     srcs = [
-        "secure_boot_fixtures.py",
+        "pe_fixture.py",
         "secure_boot_signer_test.py",
     ],
     args = [
@@ -150,6 +151,7 @@ py_test(
     name = "secure_boot_image_test",
     timeout = "long",
     srcs = [
+        "pe_fixture.py",
         "secure_boot_fixtures.py",
         "secure_boot_image_test.py",
     ],
@@ -303,6 +305,7 @@ py_test(
 py_test(
     name = "uki_metadata_test",
     srcs = [
+        "pe_fixture.py",
         "uki_metadata_test.py",
         "//mkosi/private:devicetree.py",
         "//mkosi/private:sibling_loader.py",

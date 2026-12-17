@@ -13,8 +13,7 @@ import unittest
 from types import SimpleNamespace
 from typing import Any
 
-sys.path.insert(0, str(pathlib.Path(__file__).parent))
-import secure_boot_fixtures
+from mkosi.tests import pe_fixture
 
 SIGNER_TOOL, DEBIAN_TOOLS = (str(pathlib.Path(path).absolute()) for path in sys.argv[1:3])
 WORK = pathlib.Path("secure-boot-signer-work")
@@ -62,7 +61,7 @@ def create_request(name: str, esp_path: str, certificate: pathlib.Path) -> dict[
     directory = WORK / "template" / BIN
     directory.mkdir(parents=True, exist_ok=True)
     files = {suffix: directory / (name + suffix) for suffix in (".efi", ".json", ".sha256", ".der")}
-    files[".efi"].write_bytes(secure_boot_fixtures.minimal_pe(name.encode()))
+    files[".efi"].write_bytes(pe_fixture.build_minimal_pe(name.encode()))
     SECURE_BOOT.create_request(
         SimpleNamespace(
             algorithm="authenticode-sha256",
@@ -278,7 +277,7 @@ class SecureBootSignerTest(unittest.TestCase):
             SIGNER.find_execroot(pathlib.Path("/signing/manifest.json"))
 
     def test_rejects_a_substituted_binary(self) -> None:
-        (self.execroot / self.entries[0]["unsigned_binary"]).write_bytes(secure_boot_fixtures.minimal_pe(b"other"))
+        (self.execroot / self.entries[0]["unsigned_binary"]).write_bytes(pe_fixture.build_minimal_pe(b"other"))
         self.assert_rejected("//:uki: unsigned binary does not match its request", "--validate-only")
 
     def test_rejects_another_certificate(self) -> None:
