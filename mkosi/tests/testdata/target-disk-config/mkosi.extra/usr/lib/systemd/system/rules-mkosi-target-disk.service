@@ -1,0 +1,11 @@
+[Unit]
+Description=Copy the boot disk onto the target disk, or report the copy that booted
+SuccessAction=poweroff
+FailureAction=poweroff
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /usr/lib/rules-mkosi-test/target-disk
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/ttyS0
