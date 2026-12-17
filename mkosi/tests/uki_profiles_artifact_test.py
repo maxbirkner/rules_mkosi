@@ -18,7 +18,7 @@ _UKI_ESP_PATH = "EFI/Linux/rules-mkosi-profiles_1.efi"
 _CONSUMER_ARGUMENT = "rules_mkosi.test_profile=consumer"
 
 
-def sha256(data: bytes) -> str:
+def compute_sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
@@ -42,7 +42,7 @@ def check_signed_image(signed_image: pathlib.Path, signed_uki: bytes, unsigned: 
     assert esp_manifest.read_esp_file(signed_image, _UKI_ESP_PATH) == signed_uki
     manifest = esp_manifest.read_esp_manifest(signed_image)
     replaced = {entry["esp_path"]: entry for entry in manifest["replaced"]}
-    assert replaced[_UKI_ESP_PATH]["signed_sha256"] == sha256(signed_uki), replaced
+    assert replaced[_UKI_ESP_PATH]["signed_sha256"] == compute_sha256(signed_uki), replaced
     copy = pathlib.Path(os.environ["TEST_TMPDIR"]) / "signed.efi"
     copy.write_bytes(signed_uki)
     signed = uki_metadata.project(copy)["profiles"]
@@ -61,7 +61,7 @@ def main() -> None:
     metadata = json.loads(metadata_path.read_text())
     uki_bytes = uki.read_bytes()
     check_profiles(metadata, root_hash_path.read_text().strip())
-    assert metadata["sha256"] == sha256(uki_bytes), metadata["sha256"]
+    assert metadata["sha256"] == compute_sha256(uki_bytes), metadata["sha256"]
     assert esp_manifest.read_esp_file(raw_image, _UKI_ESP_PATH) == uki_bytes
     assert (payload / "rules-mkosi-profiles_1.efi").read_bytes() == uki_bytes
     check_signed_image(signed_image, signed_uki.read_bytes(), metadata)

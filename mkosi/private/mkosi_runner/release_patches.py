@@ -305,7 +305,7 @@ class _ConfigurationValidator(_FirstConfiguration):
             self._allowed_paths,
             self._allowed_extra_tree,
         )
-        images = with_pcr_signing_disabled(images)
+        images = disable_pcr_signing(images)
         if self._mirror is not None:
             _write_mirror_sources(self._mirror, images, self._settings.components)
         return (parsed[0], parsed[1], images)
@@ -326,7 +326,7 @@ class _ConfigurationValidator(_FirstConfiguration):
             yield section, setting, value
 
 
-def with_pcr_signing_disabled(images: tuple[MkosiConfig, ...]) -> tuple[MkosiConfig, ...]:
+def disable_pcr_signing(images: tuple[MkosiConfig, ...]) -> tuple[MkosiConfig, ...]:
     """Returns images with SignExpectedPcr=no for the main image, the only one with a UKI.
 
     Release mode has no key to sign expected PCRs with. Disabling it for the whole UKI also keeps UKI profiles at their

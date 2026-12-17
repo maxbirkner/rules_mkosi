@@ -45,7 +45,7 @@ def build_pe(sections: Sequence[tuple[str, bytes]]) -> bytes:
     return bytes(headers + body)
 
 
-def base_sections(cmdline: str | None = "console=ttyS0 roothash=" + ROOT_HASH) -> list[tuple[str, bytes]]:
+def build_base_sections(cmdline: str | None = "console=ttyS0 roothash=" + ROOT_HASH) -> list[tuple[str, bytes]]:
     """Returns the sections of the base profile of a UKI, with the given NUL-terminated .cmdline or none."""
     sections = [(".osrel", b"ID=debian\n")]
     if cmdline is not None:
@@ -66,7 +66,7 @@ class UkiMetadataTest(unittest.TestCase):
         return uki_metadata.project(uki, self.directory / "roothash")
 
     def test_single_profile_uki_lists_its_sections_and_no_profiles(self) -> None:
-        metadata = self.project(base_sections())
+        metadata = self.project(build_base_sections())
         self.assertEqual("mkosi-uki-metadata-v3", metadata["format_version"])
         self.assertEqual(ROOT_HASH, metadata["root_hash"])
         self.assertEqual([], metadata["profiles"])
@@ -78,7 +78,7 @@ class UkiMetadataTest(unittest.TestCase):
         consumer_cmdline = "console=ttyS0 roothash={} rules_mkosi.test=consumer".format(ROOT_HASH)
         metadata = self.project(
             [
-                *base_sections(),
+                *build_base_sections(),
                 (".profile", b"ID=main\n"),
                 (".profile", b'ID="rules-mkosi-consumer"\nTITLE="Consumer profile"\n'),
                 (".cmdline", consumer_cmdline.encode() + b"\0"),
@@ -112,7 +112,7 @@ class UkiMetadataTest(unittest.TestCase):
         ):
             self.project(
                 [
-                    *base_sections(),
+                    *build_base_sections(),
                     (".profile", b"ID=main\n"),
                     (".profile", b"ID=consumer\n"),
                     (".cmdline", b"console=ttyS0 rules_mkosi.test=consumer\0"),
@@ -122,7 +122,7 @@ class UkiMetadataTest(unittest.TestCase):
     def test_a_profile_without_a_command_line_needs_one_in_the_base(self) -> None:
         metadata = self.project(
             [
-                *base_sections(cmdline=None),
+                *build_base_sections(cmdline=None),
                 (".profile", b"ID=main\n"),
                 (".cmdline", "roothash={}".format(ROOT_HASH).encode()),
             ]
@@ -133,7 +133,7 @@ class UkiMetadataTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "profile @1 \\(consumer\\) is missing required sections: .cmdline"):
             self.project(
                 [
-                    *base_sections(cmdline=None),
+                    *build_base_sections(cmdline=None),
                     (".profile", b"ID=main\n"),
                     (".cmdline", "roothash={}".format(ROOT_HASH).encode()),
                     (".profile", b"ID=consumer\n"),
@@ -142,7 +142,7 @@ class UkiMetadataTest(unittest.TestCase):
 
     def test_single_profile_uki_without_the_root_hash_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "UKI .cmdline does not link the declared dm-verity root hash"):
-            self.project(base_sections(cmdline="console=ttyS0"))
+            self.project(build_base_sections(cmdline="console=ttyS0"))
 
 
 if __name__ == "__main__":

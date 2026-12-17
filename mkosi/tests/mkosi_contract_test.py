@@ -451,7 +451,7 @@ class MkosiContractTest(unittest.TestCase):
 
     def test_release_mode_disables_pcr_signing_of_the_main_image(self) -> None:
         auto = self.mkosi_config.ConfigFeature.auto
-        resolved = self.release_patches.with_pcr_signing_disabled((_Image("initrd", auto), _Image("main", auto)))
+        resolved = self.release_patches.disable_pcr_signing((_Image("initrd", auto), _Image("main", auto)))
         self.assertEqual(
             [self.mkosi_config.ConfigFeature.auto, self.mkosi_config.ConfigFeature.disabled],
             [config.sign_expected_pcr for config in resolved],

@@ -18,7 +18,7 @@ _SYSTEMD_BOOT = "EFI/systemd/systemd-bootx64.efi"
 
 _PROFILE = "mkosi.uki-profiles/10-consumer.conf"
 
-def _staged_arguments(argv):
+def _collect_staged_arguments(argv):
     """Returns the {destination: source} of the --mapping and --source-file arguments of a staging command line."""
     return {
         argv[index + 2]: argv[index + 1]
@@ -30,7 +30,7 @@ def _profile_staged_test_impl(ctx):
     env = analysistest.begin(ctx)
     action = single_action(env, "MkosiConfigTree")
     source = ctx.label.package + "/testdata/uki-profiles-config/" + _PROFILE
-    asserts.equals(env, source, _staged_arguments(action.argv).get(_PROFILE))
+    asserts.equals(env, source, _collect_staged_arguments(action.argv).get(_PROFILE))
     asserts.true(env, source in [file.path for file in action.inputs.to_list()], source)
     return analysistest.end(env)
 
@@ -41,7 +41,7 @@ def _config_staged_test_impl(ctx):
     env = analysistest.begin(ctx)
     tree = ctx.attr.config_tree[MkosiConfigTreeInfo].tree
     stage = single_action(env, "MkosiStageInputs")
-    asserts.equals(env, tree.path, _staged_arguments(stage.argv).get("."))
+    asserts.equals(env, tree.path, _collect_staged_arguments(stage.argv).get("."))
     asserts.true(env, tree in stage.inputs.to_list())
     return analysistest.end(env)
 
