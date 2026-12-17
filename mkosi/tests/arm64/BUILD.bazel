@@ -114,7 +114,7 @@ mkosi_image(
     image_version = "1",
     mode = "release",
     release_seed = "00000000-0000-4000-8000-000000000206",
-    release_source_date_epoch = 1789200491,
+    release_source_date_epoch = 1797474866,
     rootfs_payloads = [":transfers"],
     unified_kernel_image = "unsigned",
     verity = "hash",

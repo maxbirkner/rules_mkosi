@@ -218,7 +218,7 @@ def _qemu_toolchain_provider_test_impl(ctx):
     asserts.equals(env, "linux", info.execution_os)
     asserts.equals(env, "x86_64", info.execution_cpu)
     asserts.equals(env, "11.0.0.1", info.qemu_version)
-    asserts.equals(env, "edk2-stable202605-r1", info.ovmf_version)
+    asserts.equals(env, "edk2-stable202611-r1", info.ovmf_version)
     asserts.equals(
         env,
         "rel-1.17.0-0-gb52ca86e094d-prebuilt.qemu.org",
@@ -236,7 +236,7 @@ def _qemu_toolchain_provider_test_impl(ctx):
     )
     asserts.equals(
         env,
-        "8ae4d2d73161cc2335f5675d3b8b6edfa0642301679764a246940488ea3ce20d",
+        "b8d88df5e1e8c485b133e704bb8c2bf73b054fb721de6832e8f926319a923554",
         info.ovmf_sha256,
     )
     asserts.true(env, info.qemu_system.basename == "qemu-system-x86_64")

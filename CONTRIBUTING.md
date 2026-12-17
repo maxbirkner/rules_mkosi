@@ -112,7 +112,7 @@ bazel run //mkosi/debian:refresh_debian_tools -- --snapshot 20260912T080811Z \
   [--python-release 20261026 --python-version 3.14.10]
 ```
 
-It regenerates both locks, rewrites `mkosi/debian/provenance.bzl` including the lock digests and the archive digest, which it builds `@mkosi_debian_tools//:tree` to compute, and moves the test configurations and README examples to the new snapshot.
+It regenerates both locks, rewrites `mkosi/debian/provenance.bzl` including the lock digests and the archive digest, which it builds `@mkosi_debian_tools//:tree` to compute, and moves the test configurations, the Secure Boot OVMF download, and README examples to the new snapshot.
 Tests read the expected values from `provenance.bzl`.
 `_debian_tools_provider_test` in `mkosi/tests/mkosi_image_test.bzl` also counts the required components, so run `bazel test //mkosi/tests:analysis_tests` locally before pushing any change to the Debian tools specs, locks, or components.
 
