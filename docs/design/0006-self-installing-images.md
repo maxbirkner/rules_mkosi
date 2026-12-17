@@ -195,8 +195,7 @@ The building blocks are private: `qemu_ovmf_phases_test` in `mkosi/private/qemu_
 - Each phase is its own QEMU process with its own readiness marker, and its logs are in a directory of its name in the test's undeclared outputs.
   The UEFI variable store and the target disks are copied or created once, in the test's scratch directory, and every phase uses them.
 - A phase attaches the image or not, and any subset of the target disks, optionally through another controller than their own (`disk_interfaces`), and may have its own `boot_timeout_seconds`.
-  `image_interface = "usb"` attaches a writable snapshot of the image, or for the install test a writable copy, as a removable `usb-storage` drive on a `usb-ehci` controller, which QEMU places in the first free slot of `pcie.0`.
-  OVMF `edk2-stable202605` hung before its boot manager in about one of six boots from a USB drive behind QEMU's `qemu-xhci` or `nec-usb-xhci` controller, with and without target disks and also with `-cpu max`, but booted the same images from an EHCI controller in each of 40 tries; EHCI loads the UKI more slowly, in about 20 seconds.
+  `image_interface = "usb"` attaches a writable snapshot of the image, or for the install test a writable copy, as a removable `usb-storage` drive on a `qemu-xhci` controller, which QEMU places in the first free slot of `pcie.0`.
 - A target disk is a sparse file of the declared size behind a virtio-blk or NVMe controller, whose serial number is the disk's name, behind its own `pcie-root-port` in the declared slot of `pcie.0`.
   QEMU turns writes of zeros into holes, so the files only grow by what the guest writes.
   On a busy host, QEMU's default `qemu64` CPU and OVMF `edk2-stable202605` sometimes find no boot option on a bootable NVMe disk or hang before the boot manager, while virtio-blk disks boot reliably, so a phase that boots from a target disk uses virtio-blk.
@@ -209,7 +208,7 @@ On a `q35` machine with OVMF and Debian 13's kernel 6.12, the disks get these `D
 
 | Device | `DEVPATH` |
 | --- | --- |
-| USB drive, the image | `/devices/pci0000:00/0000:00:01.0/usb1/1-1/1-1:1.0/host6/target6:0:0/6:0:0:0/block/sda` |
+| USB drive, the image | `/devices/pci0000:00/0000:00:01.0/usb2/2-1/2-1:1.0/host6/target6:0:0/6:0:0:0/block/sda` |
 | virtio-blk disk behind the root port in slot 6, with an NVMe disk in slot 7 or alone | `/devices/pci0000:00/0000:00:06.0/0000:01:00.0/virtio0/block/vda` |
 | NVMe disk behind the root port in slot 7, with a virtio-blk disk in slot 6 | `/devices/pci0000:00/0000:00:07.0/0000:02:00.0/nvme/nvme0/nvme0n1` |
 | NVMe disks behind the root ports in slots 6 and 7 | `/devices/pci0000:00/0000:00:06.0/0000:01:00.0/nvme/nvme0/nvme0n1` and `/devices/pci0000:00/0000:00:07.0/0000:02:00.0/nvme/nvme1/nvme1n1` |

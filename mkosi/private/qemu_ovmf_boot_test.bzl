@@ -502,7 +502,7 @@ own; the deadlines of all phases together with the cleanup margin must fit test_
         "image_interface": attr.string(
             default = "virtio",
             values = ["usb", "virtio"],
-            doc = "How the phases attach the image: as a virtio disk, or as a removable USB drive on an EHCI controller.",
+            doc = "How the phases attach the image: as a virtio disk, or as a removable USB drive on an xHCI controller.",
         ),
         "phases": attr.string(
             mandatory = True,

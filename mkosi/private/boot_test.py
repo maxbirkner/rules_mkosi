@@ -650,15 +650,13 @@ def _build_image_arguments(image: str | None, disk_interface: str, snapshot: boo
         return []
     mode = "snapshot=on," if snapshot else ""
     if disk_interface == "usb":
-        # OVMF hangs before its boot manager in about one of six boots from a USB drive behind QEMU's qemu-xhci or
-        # nec-usb-xhci controller, but booted from one behind an EHCI controller in each of 40 tries.
         return [
             "-device",
-            "usb-ehci,id=ehci",
+            "qemu-xhci,id=xhci",
             "-drive",
             "if=none,id=image,format=raw,%sfile=%s" % (mode, image),
             "-device",
-            "usb-storage,bus=ehci.0,drive=image,removable=on",
+            "usb-storage,bus=xhci.0,drive=image,removable=on",
         ]
     return ["-drive", "if=%s,format=raw,%sfile=%s" % (disk_interface, mode, image)]
 

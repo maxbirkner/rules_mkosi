@@ -853,11 +853,11 @@ class BootLifecycleTest(unittest.TestCase):
         self.assertEqual(
             [
                 "-device",
-                "usb-ehci,id=ehci",
+                "qemu-xhci,id=xhci",
                 "-drive",
                 "if=none,id=image,format=raw,snapshot=on,file=" + str(pathlib.Path("image.raw").absolute()),
                 "-device",
-                "usb-storage,bus=ehci.0,drive=image,removable=on",
+                "usb-storage,bus=xhci.0,drive=image,removable=on",
             ],
             command[-6:],
         )
@@ -1163,10 +1163,10 @@ class BootLifecycleTest(unittest.TestCase):
             ],
             events,
         )
-        self.assertIn("usb-storage,bus=ehci.0,drive=image,removable=on", commands[0])
+        self.assertIn("usb-storage,bus=xhci.0,drive=image,removable=on", commands[0])
         second = " ".join(commands[1])
         self.assertNotIn("image.raw", second)
-        self.assertNotIn("usb-ehci", second)
+        self.assertNotIn("qemu-xhci", second)
         self.assertNotIn("spare", second)
         self.assertIn("virtio-blk-pci,drive=target,bus=target-port,serial=target", commands[1])
         for phase in ("first", "second"):
