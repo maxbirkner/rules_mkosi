@@ -1,0 +1,82 @@
+# Booted from a USB drive, copies the boot disk onto the only disk behind the PCI Express root port in slot 6, after
+# the console confirms it, and leaves an EFI variable for the next boot. Booted from that copy, reports the disk and
+# the variable.
+set -eu
+
+target_pattern='/devices/pci0000:00/0000:00:06.0/*'
+variable=/sys/firmware/efi/efivars/RulesMkosiTest-9028aaaa-5409-4e3b-bbff-9679bce34c3d
+
+devpath() {
+    path=$(readlink -f "$1")
+    echo "${path#/sys}"
+}
+
+for disk in /sys/block/*; do
+    case $(devpath "$disk") in
+    /devices/virtual/*) ;;
+    *) echo "rules-mkosi-test: disk ${disk##*/} at $(devpath "$disk")" ;;
+    esac
+done
+
+while read -r _ _ device _ mountpoint _; do
+    if [ "$mountpoint" = / ]; then
+        break
+    fi
+done </proc/self/mountinfo
+boot_disk=$(dirname "$(devpath "/sys/dev/block/$device")")
+
+case $boot_disk in
+*/usb*) ;;
+*)
+    # The variable starts with its attributes, 7, as a 32-bit integer; efivarfs files cannot seek.
+    echo "rules-mkosi-test: booted from $boot_disk with the EFI variable $(tr -d '\000-\037' <"$variable")"
+    exit 0
+    ;;
+esac
+
+target=
+for disk in /sys/block/*; do
+    # shellcheck disable=SC2254 # The pattern is a glob.
+    case $(devpath "$disk") in
+    $target_pattern)
+        if [ -n "$target" ]; then
+            echo "rules-mkosi-test: several disks match $target_pattern"
+            exit 1
+        fi
+        target=$disk
+        ;;
+    esac
+done
+if [ -z "$target" ]; then
+    echo "rules-mkosi-test: no disk matches $target_pattern"
+    exit 1
+fi
+
+printf 'rules-mkosi-test: type yes to copy the boot disk onto %s: ' "/dev/${target##*/}"
+read -r answer
+if [ "$answer" != yes ]; then
+    echo "rules-mkosi-test: not copying"
+    exit 1
+fi
+
+# Copy every partition of the boot disk with its type, label and size.
+state=/run/rules-mkosi-test
+mkdir -p "$state/repart.d"
+boot_device=${boot_disk##*/}
+for partition in "/sys/block/$boot_device/$boot_device"*; do
+    name=${partition##*/}
+    type=$(udevadm info --query=property --property=ID_PART_ENTRY_TYPE --value "/dev/$name")
+    label=$(udevadm info --query=property --property=ID_PART_ENTRY_NAME --value "/dev/$name")
+    size=$(($(cat "$partition/size") * 512))
+    printf '[Partition]\nType=%s\nLabel=%s\nCopyBlocks=/dev/%s\nSizeMinBytes=%s\nSizeMaxBytes=%s\n' \
+        "$type" "$label" "$name" "$size" "$size" >"$state/repart.d/$(printf %02d "$(cat "$partition/partition")").conf"
+done
+# The log of systemd-repart is long with its progress bars, so it only shows on failure.
+if ! systemd-repart --dry-run=no --empty=require --definitions="$state/repart.d" "/dev/${target##*/}" \
+    >"$state/repart.log" 2>&1; then
+    cat "$state/repart.log"
+    exit 1
+fi
+printf '\007\000\000\000first-boot' >"$variable"
+# Kernel names follow probe order, so the message names the disk by its PCI function.
+echo "rules-mkosi-test: copied the boot disk onto $(devpath "$target" | cut -d / -f 1-5)"

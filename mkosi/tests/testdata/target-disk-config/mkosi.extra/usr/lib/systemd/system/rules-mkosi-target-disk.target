@@ -1,0 +1,6 @@
+[Unit]
+Description=rules_mkosi target disk test
+Requires=basic.target
+After=basic.target
+Wants=rules-mkosi-target-disk.service
+AllowIsolate=yes

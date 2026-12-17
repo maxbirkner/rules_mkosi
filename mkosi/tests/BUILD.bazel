@@ -17,7 +17,9 @@ load("//mkosi:versions.bzl", "DEFAULT_PYTHON_VERSION")
 load("//mkosi/debian:provenance.bzl", "DEBIAN_TOOLS_ARM64_REQUIRED_COMPONENTS")
 load("//mkosi/debian:toolchain.bzl", "debian_tools_launcher_probe", "debian_tools_preflight", "debian_tools_preflight_test")
 load("//mkosi/private:bootstrap_binary.bzl", "bootstrap_binary")
+load("//mkosi/private:qemu_ovmf_boot_test.bzl", "qemu_ovmf_phases_test")
 load(":behavior_targets.bzl", "behavior_targets")
+load(":boot_phases_test.bzl", "boot_phases_test_suite")
 load(":bootstrap_cross_test.bzl", "aarch64_bootstrap_files", "host_bootstrap_platform_test")
 load(":config_tree_test.bzl", "config_tree_test_suite")
 load(":consumer_isolation_test.bzl", "consumer_isolation_test_suite")
@@ -1077,13 +1079,91 @@ qemu_seabios_boot_test(
     tags = ["no-cache"],
 )
 
+mkosi_config_tree(
+    name = "target_disk_config_tree",
+    src = "testdata/target-disk-config",
+)
+
+mkosi_image(
+    name = "target_disk_subject",
+    config_tree = ":target_disk_config_tree",
+    debian_snapshot = "@mkosi_debian_snapshot//:repository",
+    image_id = "rules-mkosi-target-disk",
+    image_version = "1",
+    mode = "release",
+    release_seed = "00000000-0000-4000-8000-000000000007",
+    release_source_date_epoch = 0,
+    tags = ["manual"],
+    unified_kernel_image = "unsigned",
+)
+
+boot_phases_test_suite(name = "boot_phases_analysis_tests")
+
+# Boots the release from a USB drive, which copies itself onto the blank virtio disk behind the root port in slot 6 after
+# the serial console confirms it, and then that disk alone with the same UEFI variables. The NVMe disk in slot 7 must
+# stay blank.
+qemu_ovmf_phases_test(
+    name = "target_disk_boot_test",
+    timeout = "long",
+    image = ":target_disk_subject",
+    image_interface = "usb",
+    # OVMF cannot load the UKI with mkosi's default initrd into 512 MiB.
+    machine_args = [
+        "-machine",
+        "q35",
+        "-m",
+        "2048M",
+    ],
+    phases = [
+        {
+            "expect_blank": ["spare"],
+            "expect_partition_labels": {"target": [
+                "esp",
+                "root-x86-64",
+            ]},
+            "name": "copy",
+            "readiness_marker": "rules-mkosi-test: copied the boot disk onto /devices/pci0000:00/0000:00:06.0/0000:01:00.0",
+            "serial_input": [[
+                "rules-mkosi-test: type yes to copy the boot disk onto /dev/",
+                "yes\n",
+            ]],
+        },
+        {
+            "boot_image": False,
+            "name": "copied",
+            "readiness_marker": "rules-mkosi-test: booted from " +
+                                "/devices/pci0000:00/0000:00:06.0/0000:01:00.0/virtio0/block/vda " +
+                                "with the EFI variable first-boot",
+            "target_disks": ["target"],
+        },
+    ],
+    target_disks = [
+        {
+            "name": "target",
+            "pci_slot": 6,
+            "size_mib": 1024,
+        },
+        {
+            "interface": "nvme",
+            "name": "spare",
+            "pci_slot": 7,
+            "size_mib": 1024,
+        },
+    ],
+)
+
 py_test(
     name = "boot_lifecycle_test",
-    srcs = ["boot_test_unit.py"],
+    srcs = [
+        "boot_test_unit.py",
+        "partition_metadata_test.py",
+    ],
     data = [
         "//mkosi/private:boot_test.py",
         "//mkosi/private:diagnostics.py",
+        "//mkosi/private:gpt_partitions.py",
         "//mkosi/private:http_share.py",
+        "//mkosi/private:partition_metadata.py",
         "//mkosi/private:sibling_loader.py",
     ],
     main = "boot_test_unit.py",
