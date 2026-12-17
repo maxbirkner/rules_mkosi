@@ -74,12 +74,13 @@ When it cannot, it prints one `rules_mkosi: install failed: <CODE>: <reason>` li
 | Code | Reason |
 | --- | --- |
 | `INSTALLER_TOOL_MISSING` | The image lacks a tool that the installer needs. |
-| `INSTALLER_CONFIG_INVALID` | The command line has no `rules_mkosi.install=require` or `force`, or no SHA-256 `roothash=`, or the medium's ESP has no valid `rules-mkosi/installer.conf`. |
+| `INSTALLER_CONFIG_INVALID` | The command line has no `rules_mkosi.install=require` or `force`, or no SHA-256 `roothash=`, or the medium's ESP has no valid `rules-mkosi/installer.conf`, for example a hand-edited `TargetDevpath=` with whitespace or a wildcard bus. |
 | `INSTALLER_SOURCE_AMBIGUOUS` | No disk or several disks hold both the boot partition and a pristine ESP. |
 | `INSTALLER_SOURCE_INVALID` | The source disk lacks the partitions of `roothash=`, or has a partition that is not part of the release or whose label the installer cannot write. |
 | `INSTALLER_TARGET_AMBIGUOUS` | The selector matches no candidate disk or several. |
 | `INSTALLER_TARGET_BUSY` | The target or one of its partitions is mounted, used as swap or held by another device. |
 | `INSTALLER_TARGET_NOT_EMPTY` | The target is not empty and the addon does not erase it. |
+| `INSTALLER_TARGET_CHANGED` | The disk at the target's `DEVPATH` has another disk sequence number or serial number than when the installer selected it. |
 | `INSTALLER_WRITE_FAILED` | systemd-repart failed; its last lines follow. |
 | `INSTALLER_VERIFY_FAILED` | A copied partition is missing on the target or differs from its source. |
 
@@ -131,11 +132,15 @@ The medium does not change the bytes that reach the target, which are the image'
 1. The source disk is the one disk that holds both a partition with the UUID in the `LoaderDevicePartUUID` EFI variable and a `rules-mkosi-pristine-esp` partition.
    A device that already runs the release has its ESP UUID on its own disk too, so the UUID alone is ambiguous; if no disk or several disks qualify, the installer stops with `INSTALLER_SOURCE_AMBIGUOUS`.
    The root and verity sources are the partitions on that disk with the UUIDs from `roothash=`, never a lookup through `/dev/disk/by-partuuid`.
-2. Candidates are whole disks (`DEVTYPE=disk`) other than the source disk that are writable and at least as large as the release's partitions.
+2. Candidates are whole disks (`DEVTYPE=disk`) other than the source disk that are writable, at least as large as the release's partitions, and have the source disk's logical block size: the ESP is a FAT file system for that sector size, which firmware does not mount from a disk with other sectors, although its copy verifies.
+   The installer lists a disk that it excludes for its sector size with the reason.
 3. A disk is empty when neither it nor any of its partitions carries a partition table or a file system, LUKS, RAID, LVM or swap signature (`wipefs --no-act`), and nothing on it is mounted or held by another device.
    `systemd-repart --empty=require` alone only checks for a partition table and would overwrite a file system written directly onto the disk.
 4. With `target_devpaths`, the target is the candidate whose `DEVPATH` matches a pattern.
    Without them, it is the only empty candidate.
+   `rules-mkosi/installer.conf` is on a FAT ESP that an operator may edit, so the installer checks every `TargetDevpath=` line like `installer_medium` checks `target_devpaths`, one glob per line, starting with `/devices/` and a bus without wildcards, and of letters, digits and `/:._-+!,@~=*?[]^` only, and stops with `INSTALLER_CONFIG_INVALID` otherwise.
+   An edit such as `TargetDevpath=/devices/pci0000:00/0000:00:06.0/ *` therefore cannot become a `*` that matches every disk.
+   `rules-mkosi-install --check-selector <file>` checks a selector the same way without touching a disk.
 5. If that gives exactly one disk, the installation continues unattended: onto an empty disk with `rules_mkosi.install=require`, onto any disk with `rules_mkosi.install=force`, and with `rules_mkosi.install=require` it stops with `INSTALLER_TARGET_NOT_EMPTY` before writing to a disk that is not empty.
    If it gives none or several, the installer lists every candidate with its size, model, serial number, `DEVPATH` and whether it is empty on the console and on the serial console, and the operator types the kernel name of the target.
    Choosing a disk that is not empty with `rules_mkosi.install=require` also needs `erase <name>` typed, which switches this installation to `--empty=force`.
@@ -146,7 +151,8 @@ The prompt is the only interactive step; a medium whose selector matches exactly
 
 ## Copying the release
 
-The installer writes one definition per partition to `/run/rules-mkosi-install/repart.d` and runs `systemd-repart --dry-run=no --empty=require|force --definitions=/run/rules-mkosi-install/repart.d <target>`:
+The installer writes one definition per partition to `/run/rules-mkosi-install/repart.d` and runs `systemd-repart --dry-run=no --empty=require|force --definitions=/run/rules-mkosi-install/repart.d <target>`.
+It names the target as `/dev/disk/by-diskseq/<DISKSEQ>` with the disk sequence number from its selection, also when it reads the copies back, and checks right before writing and before verifying that this is still the disk at the selected `DEVPATH` with the selected serial number, so that a disk swapped in the meantime is never written:
 
 | Source on the medium | Target partition |
 | --- | --- |
@@ -171,7 +177,8 @@ A public `qemu_ovmf_install_test` covers the flow in QEMU, so that no physical d
 The existing boot tests boot a read-only snapshot of one disk and only read the serial console, so the install test keeps writable copies of the target disks, of the medium and of the UEFI variables across its phases:
 
 1. It boots a writable copy of the medium as a USB drive (`usb-storage`) with target disks, each behind a PCI Express root port in a declared slot, and waits for `rules_mkosi: installed <release> on <DEVPATH>` with the `DEVPATH` below the root port of `expected_target`, and a clean power-off, within `install_timeout_seconds`.
-   A target disk is blank, or with `content = "gpt"` has a protective MBR and a GPT without partitions, which the installer must treat as not empty.
+   A target disk is blank, has a protective MBR and a GPT without partitions (`content = "gpt"`), or a LUKS2 header and no partition table (`content = "luks2"`), like a data disk that `systemd-repart --empty=require` alone would overwrite; the installer must treat both as not empty.
+   `sector_size = 4096` gives a disk 4096-byte sectors.
 2. Before booting again, it compares the partition table of the expected target with the release image's, entry by entry with type, UUID, label, offset, size and attributes, and the bytes of every partition not labelled `_empty`, which include the ESP as built, with the image's.
    Every other blank disk must still hold only zeros and every other disk its bytes from before the boot, and the medium must have its partition table and every partition except its ESP unchanged, which shows that the volatile root and the masked systemd-repart kept every write off the medium.
    It reads the GPTs with `partition_metadata.read_table`, which validates the headers, CRCs and ranges and reports the actual error, but does not require mkosi's 1 MiB alignment.
@@ -180,7 +187,7 @@ The existing boot tests boot a read-only snapshot of one disk and only read the 
 
 With `expected_failure`, such as `INSTALLER_TARGET_NOT_EMPTY`, the test instead waits for the installer's `rules_mkosi: install failed: <code>:` line and a power-off, requires every target disk and the medium apart from its ESP to be unchanged, and boots nothing else.
 The medium's boot has its own deadline, so the deadlines of both boots are added up rather than one deadline counted twice.
-The root module tests a medium that selects one of two NVMe disks, a medium that refuses a disk with a GPT, an erasing medium that overwrites it, a selector that matches no disk, and an image without systemd-repart; `e2e/smoke` installs its example release (`//example:example_os_install_test`).
+The root module tests a medium that selects one of two NVMe disks, a medium that refuses a disk with a LUKS2 volume, an erasing medium that overwrites a disk with a GPT, a selector that matches no disk, a selected disk with 4096-byte sectors, and an image without systemd-repart, and `installer_selector_test` the parsing of hand-edited selectors; `e2e/smoke` installs its example release (`//example:example_os_install_test`).
 
 `expect_prompt = True` will send the kernel name of a target to the serial console when the prompt appears, so the interactive path has a test too ([#271](https://github.com/maxbirkner/rules_mkosi/issues/271)).
 `secure_boot = True` will run both phases with the Secure Boot-capable OVMF in setup mode, so that the keys that the medium enrolls are the ones that the target boots with; it waits for the enrollment hang of [#292](https://github.com/maxbirkner/rules_mkosi/issues/292).

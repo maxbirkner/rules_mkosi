@@ -579,7 +579,8 @@ class _TargetDisk:
 
     The root port's address, 0000:00:<slot>.0, is the stable part of the disk's udev DEVPATH; the bus number of the
     disk behind it depends on the other bridges. interface is the disk's controller, virtio or nvme. content is blank
-    for a disk of zeros, or gpt for one with an empty GPT, which is not empty to an installer.
+    for a disk of zeros, gpt for one with an empty GPT, or luks2 for one with a LUKS2 header and no partition table,
+    either of which is not empty to an installer. sector_size is the logical and physical block size in bytes.
     """
 
     name: str
@@ -587,6 +588,7 @@ class _TargetDisk:
     pci_slot: int
     interface: str = "virtio"
     content: str = "blank"
+    sector_size: int = 512
 
 
 @dataclasses.dataclass(frozen=True)
@@ -620,6 +622,13 @@ def _escape_option(value: str) -> str:
 _DISK_CONTROLLERS = {"nvme": "nvme", "virtio": "virtio-blk-pci"}
 
 
+def _build_block_size_option(disk: _TargetDisk) -> str:
+    """Returns the controller option that gives disk its sector size, or nothing for 512-byte sectors."""
+    if disk.sector_size == 512:
+        return ""
+    return ",logical_block_size={0},physical_block_size={0}".format(disk.sector_size)
+
+
 def _build_target_disk_arguments(
     files: _BootFiles, disks: Iterable[_TargetDisk], interfaces: Mapping[str, str] | None = None
 ) -> list[str]:
@@ -639,7 +648,8 @@ def _build_target_disk_arguments(
                 disk.name, _escape_option(str(files.target_disk(disk.name)))
             ),
             "-device",
-            "{0},drive={1},bus={1}-port,serial={1}".format(_DISK_CONTROLLERS[interface], disk.name),
+            "{0},drive={1},bus={1}-port,serial={1}".format(_DISK_CONTROLLERS[interface], disk.name)
+            + _build_block_size_option(disk),
         ]
     return arguments
 
@@ -995,6 +1005,18 @@ def _write_empty_gpt(path: pathlib.Path, size: int) -> None:
             disk.write(data)
 
 
+def _write_luks2_header(path: pathlib.Path) -> None:
+    """Writes the binary header of a LUKS2 volume at the start of the disk at path, as libblkid and wipefs detect it."""
+    header = bytearray(4096)
+    header[0:6] = b"LUKS\xba\xbe"
+    # The version, the header size and the sequence ID, then the checksum algorithm and the UUID; the header is at 0.
+    struct.pack_into(">HQQ", header, 6, 2, 16384, 1)
+    header[0x48:0x4E] = b"sha256"
+    header[0xA8 : 0xA8 + 36] = str(_EMPTY_GPT_DISK_GUID).encode()
+    with open(path, "r+b") as disk:
+        disk.write(header)
+
+
 def _copy_sparse(source: StrPath, destination: pathlib.Path) -> None:
     """Copies source to destination, leaving holes where source has them."""
     with open(source, "rb") as reader, open(destination, "wb") as writer:
@@ -1035,6 +1057,8 @@ def _prepare_state(files: _BootFiles, options: _BootOptions, target_disks: Itera
             blank.truncate(disk.size_bytes)
         if disk.content == "gpt":
             _write_empty_gpt(path, disk.size_bytes)
+        elif disk.content == "luks2":
+            _write_luks2_header(path)
 
 
 @contextlib.contextmanager
@@ -1465,7 +1489,14 @@ def main() -> None:
         _boot(image, qemu, system_data, options)
         return
     target_disks = [
-        _TargetDisk(disk["name"], disk["size_bytes"], disk["pci_slot"], disk["interface"], disk.get("content", "blank"))
+        _TargetDisk(
+            disk["name"],
+            disk["size_bytes"],
+            disk["pci_slot"],
+            disk["interface"],
+            disk.get("content", "blank"),
+            disk.get("sector_size", 512),
+        )
         for disk in config["target_disks"]
     ]
     machine = _Machine(image, qemu, system_data, target_disks, config.get("image_writable", False))

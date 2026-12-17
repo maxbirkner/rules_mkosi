@@ -404,6 +404,7 @@ behavior_targets(
         ":installer_medium_artifact_test",
         ":installer_medium_boot_test",
         ":installer_medium_unit_test",
+        ":installer_selector_test",
         ":immutable_release_provider_test",
         ":mkosi_base_analysis_tests",
         ":mkosi_contract_test",
@@ -433,6 +434,7 @@ behavior_targets(
         ":self_installing_erase_test",
         ":self_installing_install_test",
         ":self_installing_not_empty_test",
+        ":self_installing_sector_size_test",
         ":self_installing_tool_missing_test",
         ":self_installing_unmatched_test",
         ":snapshot_declaration_test",
@@ -780,6 +782,19 @@ installer_medium_test_suite(name = "installer_medium_analysis_tests")
 
 self_installing_test_suite(name = "self_installing_analysis_tests")
 
+runfiles_sh_test(
+    name = "installer_selector_test",
+    src = "installer_selector_test.sh",
+    args = [
+        "$(rlocationpath //mkosi/private:installer/rules-mkosi-install)",
+        "$(rlocationpath //mkosi/private:installer_medium.bzl)",
+    ],
+    data = [
+        "//mkosi/private:installer/rules-mkosi-install",
+        "//mkosi/private:installer_medium.bzl",
+    ],
+)
+
 # Two NVMe disks of the same size behind the root ports in slots 6 and 7, as on a device with two identical NVMe disks,
 # one of them in a hot-swap bay; self_installing_medium selects the one in slot 6.
 _INSTALL_TARGET_DISKS = [
@@ -800,6 +815,10 @@ _INSTALL_TARGET_DISKS = [
 # The target disk in slot 6 with an empty GPT, which is not empty to the installer.
 _INSTALL_NOT_EMPTY_TARGET_DISKS = [_INSTALL_TARGET_DISKS[0] | {"content": "gpt"}] + _INSTALL_TARGET_DISKS[1:]
 
+# The target disk in slot 6 with a LUKS2 header and no partition table, like a data disk that systemd-repart's
+# --empty=require would accept.
+_INSTALL_LUKS2_TARGET_DISKS = [_INSTALL_TARGET_DISKS[0] | {"content": "luks2"}] + _INSTALL_TARGET_DISKS[1:]
+
 # OVMF cannot load the UKI with mkosi's default initrd into 512 MiB.
 _INSTALL_MACHINE_ARGS = [
     "-machine",
@@ -817,13 +836,24 @@ qemu_ovmf_install_test(
     target_disks = _INSTALL_TARGET_DISKS,
 )
 
-# A medium without erase_target refuses the selected disk that is not empty and leaves it unchanged.
+# A medium without erase_target refuses the selected disk that holds a LUKS2 volume, which wipefs finds although the
+# disk has no partition table, and leaves it unchanged.
 qemu_ovmf_install_test(
     name = "self_installing_not_empty_test",
     expected_failure = "INSTALLER_TARGET_NOT_EMPTY",
     machine_args = _INSTALL_MACHINE_ARGS,
     medium = ":self_installing_medium",
-    target_disks = _INSTALL_NOT_EMPTY_TARGET_DISKS,
+    target_disks = _INSTALL_LUKS2_TARGET_DISKS,
+)
+
+# The disk in slot 6 has 4096-byte sectors, unlike the medium, whose ESP its firmware would not mount, so no candidate
+# disk matches the selector.
+qemu_ovmf_install_test(
+    name = "self_installing_sector_size_test",
+    expected_failure = "INSTALLER_TARGET_AMBIGUOUS",
+    machine_args = _INSTALL_MACHINE_ARGS,
+    medium = ":self_installing_medium",
+    target_disks = [_INSTALL_TARGET_DISKS[0] | {"sector_size": 4096}] + _INSTALL_TARGET_DISKS[1:],
 )
 
 # A medium with erase_target overwrites the selected disk that is not empty.

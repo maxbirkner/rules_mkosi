@@ -1020,6 +1020,19 @@ class BootLifecycleTest(unittest.TestCase):
         self.assertEqual((512, []), partition_metadata.read_table(path))
         self.assertEqual(b"\x55\xaa", path.read_bytes()[510:512])
 
+    def test_luks2_content_and_sector_size_give_a_target_disk_a_signature_and_its_block_size(self) -> None:
+        commands, _ = self._boot_phases(
+            [boot_test._Phase("install", boot_test._BootOptions(), True, ("target",))],
+            [boot_test._TargetDisk("target", 1 << 20, 6, "nvme", "luks2", 4096)],
+            lambda _phase, scratch, _command: self.assertEqual(
+                b"LUKS\xba\xbe\x00\x02", (scratch.parent / "disks" / "target.raw").read_bytes()[:8]
+            ),
+        )
+        self.assertIn(
+            "nvme,drive=target,bus=target-port,serial=target,logical_block_size=4096,physical_block_size=4096",
+            commands[0],
+        )
+
     def _write_release(self, directory: pathlib.Path) -> pathlib.Path:
         """Writes a release image with an ESP, a populated root and an inactive slot, each with data."""
         raw = partition_metadata_test.image(

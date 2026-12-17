@@ -5,7 +5,11 @@
 #
 # It prints its progress, and on failure one "rules_mkosi: install failed: <CODE>: <reason>" line, on every active
 # console, and exits; the service then powers the system off in both cases.
+#
+# "rules-mkosi-install --check-selector <installer.conf>" only checks a target disk selector, such as one edited on a
+# medium's ESP, and prints its TargetDevpath= globs, one per line.
 set -eu
+export LC_ALL=C
 
 state=/run/rules-mkosi-install
 loader_device_part_uuid=/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
@@ -14,12 +18,18 @@ pristine_esp_label=rules-mkosi-pristine-esp
 pristine_esp_type=d71184bb-51e4-4ece-9f9e-1eb46f515241
 empty_label=_empty
 mib=1048576
+newline='
+'
+consoles_file=/sys/class/tty/console/active
+# The characters besides letters and digits that a TargetDevpath= glob may contain, as installer_medium's
+# target_devpaths documents them; installer_selector_test checks that both allow the same ones.
+devpath_symbols='/:._-+!,@~=*?[]^'
 
 say() {
     consoles=
-    read -r consoles </sys/class/tty/console/active || :
+    read -r consoles <"$consoles_file" || :
     for console in $consoles; do
-        printf 'rules_mkosi: %s\n' "$*" >"/dev/$console" 2>/dev/null || :
+        { printf 'rules_mkosi: %s\n' "$*" >"/dev/$console"; } 2>/dev/null || :
     done
     printf 'rules_mkosi: %s\n' "$*"
 }
@@ -104,9 +114,9 @@ is_busy() {
     [ -n "$(printf %s "$mountpoints" | tr -d '[:space:]')" ]
 }
 
-# Prints the SHA-256 digest of the block device $1, read past the page cache.
+# Prints the SHA-256 digest of the block device at the path $1, read past the page cache.
 digest() {
-    dd if="/dev/$1" bs=1M iflag=direct status=none | sha256sum | cut -d ' ' -f 1
+    dd if="$1" bs=1M iflag=direct status=none | sha256sum | cut -d ' ' -f 1
 }
 
 # Prints the partition of the disk $1 whose partition UUID is $2, waiting for udev to report it.
@@ -287,6 +297,37 @@ write_definitions() {
     fi
 }
 
+# Fails unless the TargetDevpath= value $1 is a glob of the allowed characters below a literal bus under /devices/.
+check_pattern() {
+    case $1 in
+    *[!]A-Za-z0-9/:._+!,@~=*?^[-]*)
+        fail INSTALLER_CONFIG_INVALID "TargetDevpath=$1 may contain only letters, digits and $devpath_symbols"
+        ;;
+    /devices/*) ;;
+    *) fail INSTALLER_CONFIG_INVALID "TargetDevpath=$1 must start with /devices/" ;;
+    esac
+    bus=${1#/devices/}
+    bus=${bus%%/*}
+    case $bus in
+    '' | *[*?[]*) fail INSTALLER_CONFIG_INVALID "TargetDevpath=$1 must name a bus below /devices/ without wildcards" ;;
+    esac
+}
+
+# Sets patterns to the TargetDevpath= globs of the selector file $1, one per line, after checking each.
+parse_selector() {
+    patterns=
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+        '' | '#'*) ;;
+        TargetDevpath=*)
+            check_pattern "${line#TargetDevpath=}"
+            patterns="$patterns${patterns:+$newline}${line#TargetDevpath=}"
+            ;;
+        *) fail INSTALLER_CONFIG_INVALID "$installer_conf has the line '$line'" ;;
+        esac
+    done <"$1"
+}
+
 # Sets patterns to the TargetDevpath= globs of the selector on the medium's ESP.
 read_selector() {
     mountpoint=$(lsblk --noheadings --output MOUNTPOINT "/dev/$esp" 2>/dev/null | head -n 1)
@@ -303,17 +344,30 @@ read_selector() {
     if [ ! -f "$mountpoint/$installer_conf" ]; then
         fail INSTALLER_CONFIG_INVALID "the medium's ESP has no $installer_conf"
     fi
-    patterns=
-    while IFS= read -r line || [ -n "$line" ]; do
-        case $line in
-        '' | '#'*) ;;
-        TargetDevpath=/devices/*) patterns="$patterns ${line#TargetDevpath=}" ;;
-        *) fail INSTALLER_CONFIG_INVALID "$installer_conf has the line '$line'" ;;
-        esac
-    done <"$mountpoint/$installer_conf"
+    parse_selector "$mountpoint/$installer_conf"
     if [ -n "$mounted" ]; then
         umount "$mountpoint"
     fi
+}
+
+# Succeeds if the DEVPATH $1 matches one of the patterns.
+matches_selector() {
+    old_ifs=$IFS
+    IFS=$newline
+    set -f
+    matched=1
+    for pattern in $patterns; do
+        # shellcheck disable=SC2254 # The pattern is a glob.
+        case $1 in
+        $pattern)
+            matched=0
+            break
+            ;;
+        esac
+    done
+    set +f
+    IFS=$old_ifs
+    return "$matched"
 }
 
 describe() {
@@ -322,33 +376,34 @@ describe() {
         "$emptiness, $(devpath "$1")"
 }
 
-# Sets target to the one candidate disk that the selector, or without one emptiness, selects.
+# Prints the logical block size of the disk $1 in bytes.
+sector_size() {
+    cat "/sys/block/$1/queue/logical_block_size"
+}
+
+# Sets target to the one candidate disk that the selector, or without one emptiness, selects, and target_devpath,
+# target_serial and target_diskseq to what identifies it.
 select_target() {
     candidates=
+    excluded=
     for disk in $(list_disks); do
-        if [ "$disk" != "$source" ] && [ "$(cat "/sys/block/$disk/ro")" = 0 ] &&
-            [ "$(size_bytes "$disk")" -ge "$required" ]; then
+        if [ "$disk" = "$source" ] || [ "$(cat "/sys/block/$disk/ro")" != 0 ] ||
+            [ "$(size_bytes "$disk")" -lt "$required" ]; then
+            continue
+        fi
+        # The release's ESP is a FAT file system for the source's sector size, which firmware does not mount from a
+        # disk with other sectors.
+        if [ "$(sector_size "$disk")" != "$(sector_size "$source")" ]; then
+            excluded="$excluded $disk"
+        else
             candidates="$candidates $disk"
         fi
     done
     matches=
     count=0
     for disk in $candidates; do
-        disk_devpath=$(devpath "$disk")
-        if [ -n "$patterns" ]; then
-            set -f
-            for pattern in $patterns; do
-                # shellcheck disable=SC2254 # The pattern is a glob.
-                case $disk_devpath in
-                $pattern)
-                    matches="$matches $disk"
-                    count=$((count + 1))
-                    break
-                    ;;
-                esac
-            done
-            set +f
-        elif is_empty "$disk"; then
+        if { [ -n "$patterns" ] && matches_selector "$(devpath "$disk")"; } ||
+            { [ -z "$patterns" ] && is_empty "$disk"; }; then
             matches="$matches $disk"
             count=$((count + 1))
         fi
@@ -358,14 +413,31 @@ select_target() {
         for disk in $candidates; do
             describe "$disk"
         done
+        for disk in $excluded; do
+            say "  excluded /dev/$disk at $(devpath "$disk"):" \
+                "$(sector_size "$disk")-byte sectors, not $(sector_size "$source") like the medium"
+        done
         if [ -n "$patterns" ]; then
-            fail INSTALLER_TARGET_AMBIGUOUS "$count candidate disks match TargetDevpath=${patterns# }"
+            fail INSTALLER_TARGET_AMBIGUOUS \
+                "$count candidate disks match TargetDevpath=$(printf '%s' "$patterns" | tr '\n' ' ')"
         fi
         fail INSTALLER_TARGET_AMBIGUOUS "$count candidate disks are empty"
     fi
     target=${matches# }
     target_devpath=$(devpath "$target")
+    target_serial=$(property "$target" ID_SERIAL)
+    target_diskseq=$(cat "/sys/block/$target/diskseq")
     say "installing onto /dev/$target at $target_devpath"
+}
+
+# Fails unless /dev/disk/by-diskseq/<the target's diskseq> is still the disk at the DEVPATH with the serial number that
+# select_target found, so that a disk swapped since then is never written.
+check_target_unchanged() {
+    if [ "$(readlink -f "/dev/disk/by-diskseq/$target_diskseq")" != "/dev/$target" ] ||
+        [ "$(devpath "$target")" != "$target_devpath" ] ||
+        [ "$(property "$target" ID_SERIAL)" != "$target_serial" ]; then
+        fail INSTALLER_TARGET_CHANGED "the disk at $target_devpath changed since the installer selected it"
+    fi
 }
 
 check_target() {
@@ -379,8 +451,9 @@ check_target() {
 }
 
 write_target() {
+    check_target_unchanged
     if ! systemd-repart --dry-run=no --empty="$mode" --definitions="$state/repart.d" --no-pager --json=off \
-        "/dev/$target" >"$state/repart.log" 2>&1; then
+        "/dev/disk/by-diskseq/$target_diskseq" >"$state/repart.log" 2>&1; then
         show_log "$state/repart.log"
         fail INSTALLER_WRITE_FAILED "systemd-repart could not write /dev/$target"
     fi
@@ -388,19 +461,29 @@ write_target() {
 }
 
 verify_target() {
+    check_target_unchanged
     for copy in $copies; do
         from=${copy%%:*}
         uuid=${copy#*:}
         if ! written=$(find_partition "$target" "$uuid"); then
             fail INSTALLER_VERIFY_FAILED "/dev/$target has no partition with the UUID $uuid"
         fi
-        if [ "$(digest "$from")" != "$(digest "$written")" ]; then
+        number=$(cat "/sys/class/block/$written/partition")
+        if [ "$(digest "/dev/$from")" != "$(digest "/dev/disk/by-diskseq/$target_diskseq-part$number")" ]; then
             fail INSTALLER_VERIFY_FAILED "/dev/$written differs from /dev/$from"
         fi
         say "verified /dev/$written"
     done
 }
 
+if [ "$#" -eq 2 ] && [ "$1" = --check-selector ]; then
+    consoles_file=/dev/null
+    parse_selector "$2"
+    if [ -n "$patterns" ]; then
+        printf '%s\n' "$patterns"
+    fi
+    exit 0
+fi
 check_tools
 udevadm settle --timeout=60 || :
 read_command_line

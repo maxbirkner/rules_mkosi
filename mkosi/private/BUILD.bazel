@@ -44,6 +44,7 @@ exports_files([
     "installer_addon.py",
     "installer_medium.bzl",
     "installer_medium.py",
+    "installer/rules-mkosi-install",
     "launcher_tool.py",
     "sibling_loader.py",
     "image_identity.bzl",

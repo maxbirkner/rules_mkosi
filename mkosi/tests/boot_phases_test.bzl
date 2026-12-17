@@ -6,7 +6,7 @@ load(":analysis_test_helpers.bzl", "expected_failure_test")
 
 _TARGET_DISKS = [
     {"name": "target", "pci_slot": 6, "size_mib": 1024},
-    {"content": "gpt", "interface": "nvme", "name": "spare", "pci_slot": 30, "size_mib": 512},
+    {"content": "luks2", "interface": "nvme", "name": "spare", "pci_slot": 30, "sector_size": 4096, "size_mib": 512},
 ]
 
 def _written_config(env):
@@ -55,8 +55,8 @@ def _phases_config_test_impl(ctx):
     asserts.equals(
         env,
         [
-            {"content": "blank", "interface": "virtio", "name": "target", "pci_slot": 6, "size_bytes": 1024 * 1024 * 1024},
-            {"content": "gpt", "interface": "nvme", "name": "spare", "pci_slot": 30, "size_bytes": 512 * 1024 * 1024},
+            {"content": "blank", "interface": "virtio", "name": "target", "pci_slot": 6, "sector_size": 512, "size_bytes": 1024 * 1024 * 1024},
+            {"content": "luks2", "interface": "nvme", "name": "spare", "pci_slot": 30, "sector_size": 4096, "size_bytes": 512 * 1024 * 1024},
         ],
         config["target_disks"],
     )
@@ -128,7 +128,12 @@ _FAILURE_CASES = [
     (
         "disk_content",
         {"target_disks": [{"content": "ext4", "name": "target", "pci_slot": 6, "size_mib": 1}]},
-        'target disk "target" needs a content of ["blank", "gpt"], got "ext4"',
+        'target disk "target" needs a content of ["blank", "gpt", "luks2"], got "ext4"',
+    ),
+    (
+        "sector_size",
+        {"target_disks": [{"name": "target", "pci_slot": 6, "sector_size": 520, "size_mib": 1}]},
+        'target disk "target" needs a sector_size of [512, 4096], got 520',
     ),
     (
         "phase_interface",

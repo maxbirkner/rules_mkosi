@@ -282,8 +282,9 @@ def qemu_ovmf_boot_test(name, image, secure_boot = False, timeout = "moderate", 
 _TARGET_DISK_NAME_CHARACTERS = "abcdefghijklmnopqrstuvwxyz0123456789-"
 _MAX_TARGET_DISK_NAME_LENGTH = 20
 _TARGET_DISK_INTERFACES = ["nvme", "virtio"]
-_TARGET_DISK_CONTENTS = ["blank", "gpt"]
-_TARGET_DISK_KEYS = ["content", "interface", "name", "pci_slot", "size_mib"]
+_TARGET_DISK_CONTENTS = ["blank", "gpt", "luks2"]
+_TARGET_DISK_SECTOR_SIZES = [512, 4096]
+_TARGET_DISK_KEYS = ["content", "interface", "name", "pci_slot", "sector_size", "size_mib"]
 
 # q35 keeps slot 0 of pcie.0 for its host bridge and slot 31 for the LPC, SATA and SMBus functions.
 _MIN_PCI_SLOT = 1
@@ -320,7 +321,10 @@ def _validate_disk_options(name, disk):
     content = disk.get("content", "blank")
     if content not in _TARGET_DISK_CONTENTS:
         fail("target disk %r needs a content of %s, got %r" % (name, _TARGET_DISK_CONTENTS, content))
-    return {"content": content, "interface": interface}
+    sector_size = disk.get("sector_size", 512)
+    if sector_size not in _TARGET_DISK_SECTOR_SIZES:
+        fail("target disk %r needs a sector_size of %s, got %r" % (name, _TARGET_DISK_SECTOR_SIZES, sector_size))
+    return {"content": content, "interface": interface, "sector_size": sector_size}
 
 def _validate_target_disks(disks):
     """Validates target_disks and returns their boot_test.py configuration, in their declared order."""
@@ -331,8 +335,8 @@ def _validate_target_disks(disks):
     for disk in disks:
         if (type(disk) != "dict" or [key for key in ["name", "pci_slot", "size_mib"] if key not in disk] or
             [key for key in disk if key not in _TARGET_DISK_KEYS]):
-            fail("each target_disks entry must have the keys name, pci_slot and size_mib, and optionally interface " +
-                 "and content, got %r" % (disk,))
+            fail("each target_disks entry must have the keys name, pci_slot and size_mib, and optionally interface, " +
+                 "content and sector_size, got %r" % (disk,))
         name = disk["name"]
         if not _is_valid_name(name, _TARGET_DISK_NAME_CHARACTERS, _MAX_TARGET_DISK_NAME_LENGTH):
             fail("target disk name %r must be 1 to %d lowercase letters, digits or '-', starting with a letter" % (
@@ -539,8 +543,10 @@ own; the deadlines of all phases together with the cleanup margin must fit test_
 - `interface`: The disk's controller, `virtio` (the default) for virtio-blk or `nvme`. OVMF does not reliably read
   QEMU's NVMe disks on a busy host, so a phase that boots from a target disk needs `virtio`, for example through the
   phase's `disk_interfaces`.
-- `content`: `blank` (the default) for a disk of zeros, or `gpt` for one with a protective MBR and a GPT without
-  partitions, which an installer must treat as not empty.""",
+- `content`: `blank` (the default) for a disk of zeros, `gpt` for one with a protective MBR and a GPT without
+  partitions, or `luks2` for one with a LUKS2 header and no partition table; an installer must treat either as not
+  empty.
+- `sector_size`: The disk's logical and physical block size, 512 (the default) or 4096 bytes.""",
         ),
     },
     provides = [QemuBootConfigInfo],
@@ -696,7 +702,7 @@ through virtio-blk, must boot to readiness_marker.""",
         "target_disks": attr.string(
             mandatory = True,
             doc = """JSON list of the target disks, as for qemu_ovmf_phases_config.target_disks: dicts with `name`,
-`size_mib`, `pci_slot`, and optionally `interface` and `content`.""",
+`size_mib`, `pci_slot`, and optionally `interface`, `content` and `sector_size`.""",
         ),
     },
     provides = [QemuBootConfigInfo],
@@ -719,8 +725,9 @@ def qemu_ovmf_install_test(name, medium, target_disks, timeout = "long", tags = 
       medium: installer_medium of a release built with self_installing = True.
       target_disks: List of dicts, each with `name` (1 to 20 lowercase letters, digits or `-`, starting with a letter,
         also the disk's serial number), `size_mib`, `pci_slot` (1 to 30), and optionally `interface` (`virtio`, the
-        default, or `nvme`) and `content` (`blank`, the default, or `gpt` for a disk with an empty GPT, which is not
-        empty to the installer).
+        default, or `nvme`), `content` (`blank`, the default, `gpt` for a disk with an empty GPT, or `luks2` for one
+        with a LUKS2 header and no partition table, neither of which is empty to the installer) and `sector_size`
+        (512, the default, or 4096 bytes).
       timeout: Bazel timeout category of the test, passed to the configuration as test_timeout.
       tags: Tags of the test.
       **kwargs: Further attributes of qemu_ovmf_install_config: expected_target or expected_failure, and for example
