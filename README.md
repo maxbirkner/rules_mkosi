@@ -559,6 +559,8 @@ The default is an info-level systemd message on the console, so an image whose k
 
 `qemu_ovmf_boot_test` picks QEMU, the UEFI firmware, the machine, and the serial console by `MkosiImageInfo.architecture`.
 amd64 images boot with OVMF on a `q35` machine with 512 MiB; arm64 images boot with AAVMF on a `virt` machine with 1 GiB and the `max` CPU, and their serial console is `ttyAMA0` (`KernelCommandLine=console=ttyAMA0`).
+512 MiB is too little for a UKI with a large initrd, such as the default mkosi initrd of about 120 MiB in this repository's Debian 13 release test images, with or without Secure Boot: the UKI's EFI stub logs `Failed to load initrd: 0x8000000000000009` and `Out of resources` on the serial console, and the test fails with `READINESS_TIMEOUT` and that serial log.
+Give such guests more memory in `machine_args`, such as `["-machine", "q35", "-m", "2048M"]`, as this repository's release boot tests do.
 Guests of another architecture than the execution platform, such as arm64 guests on Linux x86-64, always run under TCG, so a boot takes tens of seconds instead of a few; the default `moderate` timeout covers a single boot.
 On Linux aarch64, arm64 guests are native: they use KVM where `/dev/kvm` is accessible, on a `virt` machine with the host's GIC version and the `max` CPU.
 `secure_boot = True` supports only amd64 images.
