@@ -581,6 +581,7 @@ Further attributes set the shutdown markers, QEMU machine arguments, the acceler
   `Content-Digest` always describes the whole file, also in a `206` response, and `HEAD` requests honor `Range` like `GET`.
 
 Firmware, serial, QEMU, and boot-evidence logs are written to the test's undeclared outputs.
+QEMU runs with a seccomp filter that makes `io_uring_setup` fail, so that it waits for events with epoll: the io_uring main loop of QEMU 10.2 and later sometimes misses a wakeup, so a guest's reset request stays unhandled and the boot test fails with `READINESS_TIMEOUT` ([#292](https://github.com/maxbirkner/rules_mkosi/issues/292), [QEMU #4581](https://gitlab.com/qemu-project/qemu/-/work_items/4581)).
 Membership in the `kvm` group grants KVM access.
 A Bazel server started without supplementary groups needs a user ACL instead, such as `sudo setfacl -m "u:$USER:rw" /dev/kvm`.
 

@@ -360,6 +360,7 @@ Recovering then needs a reset: a hardware watchdog, firmware that falls through 
 The toolchain's OVMF is built without Secure Boot, so it neither enrolls keys nor refuses unsigned binaries.
 `qemu_ovmf_boot_test(secure_boot = True)` boots Debian's Secure Boot capable OVMF (`OVMF_CODE_4M.secboot.fd` with SMM and secure flash, from the pinned Debian 13 `ovmf` package) instead.
 Its variable store starts empty, in Setup Mode, so systemd-boot enrolls the image's keys on the first boot; `machine_args` must select the `q35` machine.
+systemd-boot then resets the machine, which `allow_reboot = True` keeps in the same QEMU process; the boot test runs QEMU without io_uring, whose main loop sometimes left that reset unhandled (see [boot tests](../README.md#boot-tests)).
 Release images with a UKI need more memory than the default 512 MiB, such as `-m 2048M` in `machine_args`; see [boot tests](../README.md#boot-tests).
 Only tests that set `secure_boot` download this firmware.
 
