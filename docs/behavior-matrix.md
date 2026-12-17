@@ -57,6 +57,12 @@ A `Verity=hash` repart definition without `SizeMinBytes=` or `Minimize=` is reje
 The verity projection checks split artifacts against the GPT and recomputes the complete hash tree, rejecting truncation, mutation, and nonzero padding; a minimized root may cover only the start of its partition if the rest is zero.
 Inactive `_empty` slots are excluded.
 
+<!-- behavior:BHV-RELEASE-UKI-PROFILES -->
+A release UKI gets the UKI profiles of `UnifiedKernelImageProfiles=` and `mkosi.uki-profiles/` after its default profile, each with the base command line, including `roothash=`, followed by its own `Cmdline=`.
+Release mode builds the whole UKI with `SignExpectedPcr=no`, and rejects `SignExpectedPcr=yes`, a profile that sets `SignExpectedPcr=`, and a profile file outside the declared trees.
+The UKI metadata lists the base sections and, for every profile, its index, ID, title, own sections and the command line that applies to it, and rejects a profile whose sections are not bootable or whose command line lacks the image's root hash.
+`sysupdate_payload` publishes and Secure Boot signing signs the multi-profile UKI as one PE file, and Secure Boot capable OVMF boots its default profile.
+
 <!-- behavior:BHV-IMAGE-SOURCES -->
 `source_trees` stages typed trees at unique normalized relative paths and rejects traversal, aliases, collisions, and untyped values.
 

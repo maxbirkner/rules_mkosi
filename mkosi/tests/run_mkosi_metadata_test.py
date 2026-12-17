@@ -355,6 +355,15 @@ class ReleaseSandboxTest(_WrapperTest):
                 )
         wrapper.release_validation.validate_ini_section("Content")
 
+    def test_uki_profiles_cannot_set_sign_expected_pcr(self) -> None:
+        validation = self.wrapper.release_validation
+        _expect_exit(
+            lambda: validation.validate_ini_setting("UKIProfile", "SignExpectedPcr"),
+            "[UKIProfile] SignExpectedPcr= is not supported",
+        )
+        validation.validate_ini_setting("UKIProfile", "Cmdline")
+        validation.validate_ini_setting("Validation", "SignExpectedPcr")
+
 
 class CommandLineTest(_WrapperTest):
     def test_preamble_options_are_parsed(self) -> None:
@@ -635,6 +644,12 @@ class ReleaseConfigurationTest(_WrapperTest):
         ):
             with self.subTest(message=message):
                 _expect_exit(lambda configuration=configuration: _validate(wrapper, configuration, [root]), message)
+
+    def test_signed_expected_pcrs_are_rejected(self) -> None:
+        wrapper, root = self.wrapper, self.root
+        configuration = _configuration(sign_expected_pcr=types.SimpleNamespace(value="enabled"))
+        _expect_exit(lambda: _validate(wrapper, configuration, [root]), "SignExpectedPcr=yes is not supported")
+        _validate(wrapper, _configuration(sign_expected_pcr=types.SimpleNamespace(value="auto")), [root])
 
 
 class TwoStageReleaseTest(_WrapperTest):

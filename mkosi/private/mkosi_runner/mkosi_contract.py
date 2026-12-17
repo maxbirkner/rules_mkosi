@@ -111,6 +111,15 @@ CONTRACTS = {
                 ),
             ),
             Patched(
+                "mkosi.config:make_simple_config_parser",
+                "_ConfigurationValidator.parse_ini",
+                "2403cd0e1ef0460fa106f6650f000a8033567f4fbbaf6840a01ce31bbf78f24a",
+                (
+                    'it still reads each UKI profile file with parse_ini(path, only_sections=["UKIProfile"]) while '
+                    "mkosi parses the configuration, and reads SignExpectedPcr= only from that section"
+                ),
+            ),
+            Patched(
                 "mkosi.distribution.debian:install_apt_sources",
                 "_remove_apt_sources",
                 "f180a8169774fc63a5db16397030ff849244b51f1bfd9d3339727488f5e0253f",
@@ -184,6 +193,7 @@ CONTRACTS = {
                 "release",
                 "repositories",
                 "sandbox_trees",
+                "sign_expected_pcr",
                 "proxy_peer_certificate",
                 "proxy_client_certificate",
                 "proxy_client_key",

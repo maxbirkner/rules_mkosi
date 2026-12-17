@@ -19,11 +19,13 @@ from typing import Any, TypeAlias
 from . import mkosi_contract, release_sandbox, tree
 from .mkosi_contract import MkosiConfig, MkosiObject
 from .release_validation import (
+    UKI_PROFILE_SECTION,
     ReleaseSettings,
     is_declared,
     release_apt_components,
     validate_architecture,
     validate_ini_section,
+    validate_ini_setting,
     validate_release_configuration,
 )
 
@@ -303,6 +305,7 @@ class _ConfigurationValidator(_FirstConfiguration):
             self._allowed_paths,
             self._allowed_extra_tree,
         )
+        images = disable_pcr_signing(images)
         if self._mirror is not None:
             _write_mirror_sources(self._mirror, images, self._settings.components)
         return (parsed[0], parsed[1], images)
@@ -310,10 +313,34 @@ class _ConfigurationValidator(_FirstConfiguration):
     def parse_ini(self, *args: MkosiObject, **kwargs: MkosiObject) -> Iterator[tuple[str, str, str]]:
         path = Path(args[0]).resolve() if args else None
         declared = path is not None and is_declared(path, self._declared_roots)
+        validating = self._pending and self._depth == 1
+        # A UKI profile becomes a parsed value without a path, so its file is checked when mkosi reads it.
+        if validating and not declared and UKI_PROFILE_SECTION in kwargs.get("only_sections", ()):
+            raise SystemExit(
+                "release configuration UnifiedKernelImageProfiles= resolves undeclared path {}".format(path)
+            )
         for section, setting, value in self._original_parse_ini(*args, **kwargs):
-            if self._pending and self._depth == 1 and declared:
+            if validating and declared:
                 validate_ini_section(section)
+                validate_ini_setting(section, setting)
             yield section, setting, value
+
+
+def disable_pcr_signing(images: tuple[MkosiConfig, ...]) -> tuple[MkosiConfig, ...]:
+    """Returns images with SignExpectedPcr=no for the main image, the only one with a UKI.
+
+    Release mode has no key to sign expected PCRs with. Disabling it for the whole UKI also keeps UKI profiles at their
+    default SignExpectedPcr=, because mkosi 27.1 needs ukify 258 for a profile that disables it, and the Debian tools
+    ship ukify 257.
+    """
+    from mkosi.config import ConfigFeature
+
+    return tuple(
+        replace(config, sign_expected_pcr=ConfigFeature.disabled)
+        if getattr(config, "image", "main") == "main"
+        else config
+        for config in images
+    )
 
 
 def _without_proxy_certificates(config: MkosiConfig) -> MkosiConfig:
