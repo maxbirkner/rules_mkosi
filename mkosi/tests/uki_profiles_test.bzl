@@ -65,6 +65,8 @@ def _declare_release():
         image_id = "rules-mkosi-profiles",
         image_version = "1",
         mode = "release",
+        # installer_medium_test_suite makes media of this image.
+        self_installing = True,
         tags = ["manual"],
         unified_kernel_image = "unsigned",
         verity = "hash",

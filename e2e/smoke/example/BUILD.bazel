@@ -2,10 +2,13 @@ load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load(
     "@rules_mkosi//mkosi:defs.bzl",
     "debian_lock",
+    "installer_addon",
+    "installer_medium",
     "mkosi_config_tree",
     "mkosi_image",
     "mkosi_rootfs_payload",
     "qemu_ovmf_boot_test",
+    "qemu_ovmf_install_test",
     "sysupdate_payload",
     "sysupdate_transfers",
 )
@@ -78,6 +81,8 @@ mkosi_image(
         ":ready_service",
         ":transfers",
     ],
+    # Adds the installer that an installation medium of the release starts.
+    self_installing = True,
     unified_kernel_image = "unsigned",
     verity = "hash",
 )
@@ -103,4 +108,44 @@ qemu_ovmf_boot_test(
         "1024M",
     ],
     readiness_marker = "example-os: running example-os 1 from erofs with dm-verity",
+)
+
+installer_addon(name = "install")
+
+# A USB drive that installs the release onto the disk behind the PCI Express root port in slot 6.
+installer_medium(
+    name = "example_os_installer",
+    addon = ":install",
+    image = ":example_os",
+    target_devpaths = ["/devices/pci0000:00/0000:00:06.0/*"],
+)
+
+# Installs the release from the medium onto one of two identical NVMe disks, as on a device whose second disk is in a
+# hot-swap bay, and boots the installed disk alone.
+qemu_ovmf_install_test(
+    name = "example_os_install_test",
+    expected_target = "target",
+    machine_args = [
+        "-machine",
+        "q35",
+        "-m",
+        "1024M",
+    ],
+    medium = ":example_os_installer",
+    readiness_marker = "example-os: running example-os 1 from erofs with dm-verity",
+    tags = ["cpu:2"],
+    target_disks = [
+        {
+            "interface": "nvme",
+            "name": "target",
+            "pci_slot": 6,
+            "size_mib": 2048,
+        },
+        {
+            "interface": "nvme",
+            "name": "spare",
+            "pci_slot": 7,
+            "size_mib": 2048,
+        },
+    ],
 )

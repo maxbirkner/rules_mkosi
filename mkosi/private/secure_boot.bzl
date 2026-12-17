@@ -487,6 +487,7 @@ _MKOSI_IMAGE_FIELDS = [
     "root_hash",
     "root_hash_image",
     "root_image",
+    "self_installing",
     "uki",
     "uki_metadata",
     "verity_metadata",

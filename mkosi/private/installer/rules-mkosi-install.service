@@ -1,0 +1,15 @@
+# Started by rules-mkosi-install.target, which the install addon of an installation medium selects together with
+# rules_mkosi.install=. The installer prints its progress and errors on every active console itself.
+[Unit]
+Description=Install the release from the installation medium onto the target disk
+Documentation=https://github.com/maxbirkner/rules_mkosi/blob/main/docs/design/0006-self-installing-images.md
+ConditionKernelCommandLine=rules_mkosi.install
+After=basic.target systemd-udev-trigger.service
+SuccessAction=poweroff
+FailureAction=poweroff
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/rules-mkosi-install
+StandardOutput=journal
+StandardError=journal

@@ -324,6 +324,7 @@ def _installer_medium_public_api_test_impl(ctx):
     info = target[InstallerMediumInfo]
     image = ctx.attr.image[MkosiImageInfo]
     asserts.equals(env, "mkosi-installer-medium-v1", info.format_version)
+    asserts.true(env, image.self_installing, "the medium's release carries the installer")
     asserts.equals(env, image.architecture, info.architecture)
     asserts.equals(env, image.partition_metadata, info.image.partition_metadata)
     asserts.equals(env, ctx.attr.addon[InstallerAddonInfo].unsigned_binary, info.addon)

@@ -241,7 +241,7 @@ class ProjectionTest(unittest.TestCase):
         projected = partition_metadata.project_image(self.path)
         self.assertEqual(512, len(projected["partitions"]))
 
-        tree = ast.parse(inspect.getsource(partition_metadata.read_partitions))
+        tree = ast.parse(inspect.getsource(partition_metadata._used_entries))
         slot_loop = next(
             node
             for node in ast.walk(tree)
@@ -341,6 +341,41 @@ class ProjectionTest(unittest.TestCase):
         for entries, message in cases:
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 self.project(image(entries=entries))
+
+    def test_table_reader_returns_every_entry_field_without_requiring_alignment(self) -> None:
+        raw = image(entries=[(2, 2049, 4095, gpt_partitions.ROOT_X86_64, "root-x86-64")])
+        _rewrite_arrays(
+            raw, lambda array: array.__setitem__(slice(128 + 48, 128 + 56), (1 << 60).to_bytes(8, "little"))
+        )
+        with open(self.path, "wb") as output:
+            output.write(raw)
+        sector_size, [entry] = partition_metadata.read_table(self.path)
+        self.assertEqual(512, sector_size)
+        self.assertEqual(
+            (2, "root-x86-64", gpt_partitions.ROOT_X86_64, 2049 * 512, 2047 * 512, 1 << 60),
+            (
+                entry["number"],
+                entry["label"],
+                entry["type_guid"],
+                entry["start_bytes"],
+                entry["size_bytes"],
+                entry["attributes"],
+            ),
+        )
+        self.assertEqual(
+            str(uuid.UUID(bytes_le=bytes(raw[2 * SECTOR + 128 + 16 : 2 * SECTOR + 128 + 32]))), entry["uuid"]
+        )
+        with open(self.path, "wb") as output:
+            output.write(
+                image(
+                    entries=[
+                        (2, 2048, 4095, gpt_partitions.ROOT_X86_64, "root-x86-64"),
+                        (5, 3072, 5119, gpt_partitions.ROOT_X86_64, "data"),
+                    ]
+                )
+            )
+        with self.assertRaisesRegex(ValueError, "^partition 5 overlaps partition 2$"):
+            partition_metadata.read_table(self.path)
 
     def project_slots(self, entries: list[PartitionEntry], slot_label: str = "ab_1") -> dict[str, Any]:
         with open(self.path, "wb") as output:

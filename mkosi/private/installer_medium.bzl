@@ -62,6 +62,8 @@ def _check_release(ctx, image):
     ):
         fail("image must be a UEFI release image with unified_kernel_image = \"unsigned\" and verity = \"hash\", or " +
              "a secure_boot_signed_image of one")
+    if not getattr(image, "self_installing", False):
+        fail("image must be built with self_installing = True, which adds the installer that the medium starts")
 
     # secure_boot_signed_image already checked its signing material against the image's declarations; the unsigned
     # image may ship only if it declares none.
@@ -191,8 +193,8 @@ An installer_addon with erase_target makes a medium that may erase the target di
         "image": attr.label(
             mandatory = True,
             providers = [MkosiImageInfo],
-            doc = """The release to install: an amd64 UEFI release mkosi_image with unified_kernel_image = "unsigned"
-and verity = "hash", or a secure_boot_signed_image of one.
+            doc = """The release to install: an amd64 UEFI release mkosi_image with unified_kernel_image = "unsigned",
+verity = "hash" and self_installing = True, or a secure_boot_signed_image of one.
 
 An image that derives its version with image_version_from_inputs and declares signing material must be passed as the
 secure_boot_signed_image that signs it as declared, and an unsigned image must not declare any, as for

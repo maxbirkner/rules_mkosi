@@ -98,6 +98,7 @@ behavior_targets(
         ":uefi_boot_config_public_provider_test",
         "//example:debian_lock_test",
         "//example:example_os_boot_test",
+        "//example:example_os_install_test",
         "//example:example_os_payload_build_test",
         ":bios_release_demo_build_test",
         ":bios_boot_test",
@@ -392,6 +393,7 @@ mkosi_image(
     release_source_date_epoch = 0,
 )
 
+# installer_medium needs a self-installing image; //example:example_os_install_test installs a complete release.
 mkosi_image(
     name = "immutable_demo",
     config_tree = ":immutable_release_config_tree",
@@ -399,6 +401,7 @@ mkosi_image(
     mode = "release",
     release_seed = "00000000-0000-4000-8000-000000000015",
     release_source_date_epoch = 0,
+    self_installing = True,
     unified_kernel_image = "unsigned",
     verity = "hash",
 )

@@ -49,6 +49,8 @@ load(
     "//mkosi/private:qemu_ovmf_boot_test.bzl",
     _qemu_ovmf_boot_config = "qemu_ovmf_boot_config",
     _qemu_ovmf_boot_test = "qemu_ovmf_boot_test",
+    _qemu_ovmf_install_config = "qemu_ovmf_install_config",
+    _qemu_ovmf_install_test = "qemu_ovmf_install_test",
 )
 load(
     "//mkosi/private:qemu_ovmf_smoke_test.bzl",
@@ -111,6 +113,8 @@ devicetree = _devicetree
 qemu_ovmf_smoke_test = _qemu_ovmf_smoke_test
 qemu_ovmf_boot_test = _qemu_ovmf_boot_test
 qemu_ovmf_boot_config = _qemu_ovmf_boot_config
+qemu_ovmf_install_test = _qemu_ovmf_install_test
+qemu_ovmf_install_config = _qemu_ovmf_install_config
 qemu_seabios_boot_test = _qemu_seabios_boot_test
 qemu_seabios_boot_config = _qemu_seabios_boot_config
 managed_python_test = _managed_python_test

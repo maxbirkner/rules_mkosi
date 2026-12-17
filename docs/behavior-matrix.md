@@ -179,11 +179,21 @@ They reject an image without one ESP in a valid GPT, reads outside the image, an
 `installer_medium` copies an amd64 UEFI release image with a UKI and dm-verity, or a `secure_boot_signed_image` of it, and appends a `rules-mkosi-pristine-esp` partition with its own type and GPT attribute bit 1 that holds the ESP as built byte for byte; the image's partitions stay unchanged.
 The medium's ESP gets `rules-mkosi/installer.conf` with one `TargetDevpath=` line per `target_devpaths` glob, and the install addon at `loader/addons/rules-mkosi-install.addon.efi`, which the pristine ESP lacks.
 It returns `InstallerMediumInfo` with the medium's partition metadata and no `MkosiImageInfo`, and `qemu_ovmf_boot_test` boots it with the addon's command line.
-It rejects images that are not UEFI releases with a UKI and dm-verity, unsigned images that declare signing material, a signed addon for an unsigned image, an unsigned addon for a signed image, a signed addon whose certificate is not that of the image's UKI or that is not an `installer_addon`, selectors that do not start with `/devices/`, contain other characters, or repeat, and, during the build, an addon that is a UKI or whose command line does not set `rules_mkosi.install=`.
+It rejects images that are not UEFI releases with a UKI and dm-verity or lack the installer of `self_installing`, unsigned images that declare signing material, a signed addon for an unsigned image, an unsigned addon for a signed image, a signed addon whose certificate is not that of the image's UKI or that is not an `installer_addon`, selectors that do not start with `/devices/`, contain other characters, or repeat, and, during the build, an addon that is a UKI or whose command line does not set `rules_mkosi.install=`.
 
 <!-- behavior:BHV-INSTALLER-ADDON -->
 `installer_addon` builds a systemd-stub addon with the pinned ukify and addon stub that has a `.cmdline` with `rules_mkosi.install=require`, or `rules_mkosi.install=force` with `erase_target`, followed by the install-mode arguments, and no kernel; building it twice gives the same bytes.
 `secure_boot_signing_request` and `secure_boot_ephemeral_test_fixture` accept it, the request names the addon's ESP path on a medium, and a request with another `esp_path` is rejected.
+
+<!-- behavior:BHV-SELF-INSTALLING -->
+`mkosi_image(self_installing = True)` requires `verity = "hash"` and stages `/usr/libexec/rules-mkosi-install`, `rules-mkosi-install.service`, `rules-mkosi-install.target` and a drop-in that skips `systemd-firstboot.service` in install mode into the image root; `MkosiImageInfo.self_installing` reports it and `installer_medium` requires it.
+Booted from a medium in install mode, the installer copies the ESP from the pristine ESP and the root and verity partitions that `roothash=` names, with their type, UUID, label, size and attributes, creates the `_empty` slots, verifies the copies' SHA-256 and powers off.
+It stops with `INSTALLER_TOOL_MISSING` before it looks at a disk if the image lacks a tool that it needs, with `INSTALLER_TARGET_NOT_EMPTY` before writing to a disk that is not empty unless the addon erases, and with `INSTALLER_TARGET_AMBIGUOUS` unless the selector matches exactly one disk.
+
+<!-- behavior:BHV-BOOT-INSTALL -->
+`qemu_ovmf_install_test` boots an `installer_medium` as a writable USB drive with target disks behind PCI Express root ports in declared slots, blank or with an empty GPT, and requires either the installed message for the disk of `expected_target` or the installer's `expected_failure` line, and a power-off.
+The selected disk must then have the release image's partition table and partitions, the other disks and every partition of the medium except its ESP must be unchanged, and the installed disk alone, attached through virtio-blk, must boot to `readiness_marker`.
+The medium's boot has its own deadline, `install_timeout_seconds`, and the deadlines of both boots must fit the test timeout.
 
 <!-- behavior:BHV-SYSUPDATE-PAYLOAD -->
 `sysupdate_payload` requires a versioned image with an unsigned UKI and dm-verity, optionally substitutes a signed UKI bound to that image, names root and verity artifacts by their root-hash UUIDs, trims them to the bytes that dm-verity covers, optionally compresses them deterministically with xz, rejects mismatching GPT UUIDs, writes `SHA256SUMS` of the shipped files, and exposes `SysupdatePayloadInfo`.
@@ -193,7 +203,7 @@ It rejects images that are not UEFI releases with a UKI and dm-verity, unsigned 
 `sysupdate_import_signature` accepts only exactly one detached signature that sqv verifies over that `SHA256SUMS` with that certificate, and returns the payload's `SysupdatePayloadInfo` with `signature`; `sysupdate_ephemeral_test_fixture` signs in one uncached, local action and outputs only public data.
 
 <!-- behavior:BHV-IMAGE-PROVIDER -->
-`MkosiImageInfo` has a fixed `format_version`, exposes every artifact role as `File` or `None`, keeps `image` as an alias of `raw_image`, projects each present artifact once through `DefaultInfo` and `raw_image` alone through the `raw_image` output group, and exposes `architecture`, `firmware`, `image_id`, `image_version`, `image_version_file`, `input_digest`, `version_inputs`, `version_signing_certificates`, and `version_auto_enroll_keys`, with `image_version_file` and `input_digest` also in the `image_version` output group.
+`MkosiImageInfo` has a fixed `format_version`, exposes every artifact role as `File` or `None`, keeps `image` as an alias of `raw_image`, projects each present artifact once through `DefaultInfo` and `raw_image` alone through the `raw_image` output group, and exposes `architecture`, `firmware`, `self_installing`, `image_id`, `image_version`, `image_version_file`, `input_digest`, `version_inputs`, `version_signing_certificates`, and `version_auto_enroll_keys`, with `image_version_file` and `input_digest` also in the `image_version` output group.
 
 <!-- behavior:BHV-TREE-PROVIDERS -->
 `MkosiConfigTreeInfo` and `MkosiSourceTreeInfo` expose `tree` and normalized `executable_paths`.

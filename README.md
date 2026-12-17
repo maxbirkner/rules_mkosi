@@ -145,6 +145,7 @@ The [API reference](docs/api/defs.md), generated with Stardoc, documents every a
 | `mkosi_rootfs_payload` | Installs a Bazel file or directory at an absolute image path. |
 | `mkosi_reproducibility_manifest` | Normalized JSON projection of a release image for reproducibility comparisons. |
 | `qemu_ovmf_boot_test`, `qemu_seabios_boot_test` | Boot an image under QEMU with UEFI (optionally [Secure Boot](docs/secure-boot.md#testing-enrollment-in-qemu)) or BIOS firmware. |
+| `qemu_ovmf_install_test` | Installs a release from an installation medium onto a target disk under QEMU and boots it; see [installation media](#installation-media). |
 | `sysupdate_transfers`, `sysupdate_payload` | A/B updates; see [A/B updates](docs/sysupdate-ab.md). |
 | `sysupdate_signing_request`, `sysupdate_import_signature` | Offline OpenPGP signing of update payloads for HTTP updates; see [signed payloads](docs/sysupdate-ab.md#updates-over-http). |
 | `secure_boot_signing_request`, `secure_boot_import_response` | Offline signing of UKIs and ESP boot binaries such as systemd-boot; see [Secure Boot](docs/secure-boot.md). |
@@ -311,9 +312,16 @@ The [UKI metadata](#providers) lists the UKI's base sections under `sections` an
 
 ### Installation media
 
-`installer_medium` turns an amd64 UEFI release image with a UKI and dm-verity, or a `secure_boot_signed_image` of it, into a disk image for a USB drive that boots the release in install mode:
+`installer_medium` turns an amd64 UEFI release image with a UKI, dm-verity and `self_installing = True`, or a `secure_boot_signed_image` of it, into a disk image for a USB drive that boots the release in install mode:
 
 ```starlark
+mkosi_image(
+    name = "os",
+    self_installing = True,  # Adds the installer; needs the systemd-repart and udev packages in the image.
+    verity = "hash",
+    # Other attributes of a release image.
+)
+
 installer_addon(name = "install")  # erase_target = True for a medium that may erase the target disk.
 
 installer_medium(
@@ -329,7 +337,24 @@ The medium is the image with a partition labelled `rules-mkosi-pristine-esp` app
 The pristine ESP, which the installer copies to the target, has no addon, so the installed release boots normally.
 Sign the addon for a Secure Boot medium with `secure_boot_signing_request(image = ":install")` and `secure_boot_import_response`, with the certificate of the image's UKI; analysis fails for an unsigned addon on a signed image, a signed one on an unsigned image, another certificate, and an image that declares signing material unless it is the `secure_boot_signed_image` that signs it as declared, as for [`sysupdate_payload`](docs/sysupdate-ab.md#versions-derived-from-the-inputs).
 Its `raw_image` output group holds only the disk image, and `qemu_ovmf_boot_test` boots it like an image.
-[Self-installing images](docs/design/0006-self-installing-images.md) describes the installer that install mode runs.
+In install mode, the release's installer finds the disk that the medium selects, copies the release's ESP as built, its root and verity partitions and its empty A/B slots onto it with systemd-repart, verifies the copies and powers off; remove the medium before the device boots again.
+It writes only to an empty disk unless the addon erases, and stops with a `rules_mkosi: install failed: <CODE>: <reason>` line on the console and powers off if the selector does not match exactly one disk; units that must not run while installing add `ConditionKernelCommandLine=!rules_mkosi.install`.
+[Self-installing images](docs/design/0006-self-installing-images.md) describes the installer and its error codes.
+
+`qemu_ovmf_install_test` boots a medium as a USB drive with blank target disks behind PCI Express root ports in declared slots, checks that the expected disk holds the release and the other disks and the medium are unchanged, and boots the installed disk:
+
+```starlark
+qemu_ovmf_install_test(
+    name = "os_installer_test",
+    expected_target = "target",  # Or expected_failure = "INSTALLER_TARGET_NOT_EMPTY", for example.
+    machine_args = ["-machine", "q35", "-m", "2048M"],
+    medium = ":os_installer",
+    target_disks = [
+        {"interface": "nvme", "name": "target", "pci_slot": 6, "size_mib": 4096},
+        {"interface": "nvme", "name": "spare", "pci_slot": 7, "size_mib": 4096},
+    ],
+)
+```
 
 ### Compressed read-only roots
 

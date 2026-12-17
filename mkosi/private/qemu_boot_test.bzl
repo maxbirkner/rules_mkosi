@@ -134,20 +134,25 @@ def validate_lifecycle(ctx):
     if not ctx.attr.shutdown_markers or any([not marker for marker in ctx.attr.shutdown_markers]):
         fail("shutdown_markers must contain nonempty markers")
 
-def validate_deadlines(ctx, boots = 1):
+def validate_deadlines(ctx, boot_timeouts = None):
     """Fails unless the lifecycle deadlines of every boot and a cleanup margin fit the Bazel test timeout category.
 
     Args:
       ctx: Rule context with BOOT_CONFIG_ATTRS.
-      boots: Number of QEMU boots of the test, each with the same deadlines.
+      boot_timeouts: The readiness deadline of each QEMU boot of the test, which shares the QMP and shutdown deadlines;
+        None for one boot with boot_timeout_seconds.
     """
     if ctx.attr.test_timeout not in _TEST_TIMEOUT_SECONDS:
         fail("timeout must be short, moderate, or long; eternal is not supported")
-    lifecycle_seconds = boots * (
-        ctx.attr.qmp_initialization_timeout_seconds +
-        ctx.attr.boot_timeout_seconds +
-        ctx.attr.shutdown_timeout_seconds
-    ) + _CLEANUP_MARGIN_SECONDS
+    if boot_timeouts == None:
+        boot_timeouts = [ctx.attr.boot_timeout_seconds]
+    lifecycle_seconds = _CLEANUP_MARGIN_SECONDS
+    for boot_timeout in boot_timeouts:
+        lifecycle_seconds += (
+            ctx.attr.qmp_initialization_timeout_seconds +
+            boot_timeout +
+            ctx.attr.shutdown_timeout_seconds
+        )
     if lifecycle_seconds > _TEST_TIMEOUT_SECONDS[ctx.attr.test_timeout]:
         fail(
             ("boot lifecycle deadlines (%d seconds including cleanup margin) " +
