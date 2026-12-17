@@ -40,6 +40,11 @@ _EphemeralFixtureMarkerInfo = provider(doc = "Marks outputs of secure_boot_ephem
 
 _EPHEMERAL_CERTIFICATE = _EphemeralFixtureMarkerInfo()
 
+# Only secure_boot_signed_image returns this provider. Its MkosiImageInfo is that of the image it signs, so rules that
+# ship a disk image use the marker to tell the signed variant, whose signing material the rule already checked against
+# the image's declarations, from the unsigned image.
+SecureBootSignedImageMarkerInfo = provider(doc = "Marks the MkosiImageInfo of a secure_boot_signed_image.", fields = [])
+
 SecureBootEphemeralTestFixtureInfo = provider(
     doc = "Public outputs from one action-private ephemeral signing operation.",
     fields = {
@@ -624,6 +629,7 @@ def _signed_image_impl(ctx):
     return [
         DefaultInfo(files = depset(outputs)),
         MkosiImageInfo(image = outputs[0], raw_image = outputs[0], **fields),
+        SecureBootSignedImageMarkerInfo(),
         OutputGroupInfo(
             image_version = depset([file for file in (fields["image_version_file"], fields["input_digest"]) if file]),
             image_version_inputs = _image_version_inputs(ctx.attr.image),

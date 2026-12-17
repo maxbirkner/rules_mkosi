@@ -91,6 +91,47 @@ devicetree(
 | <a id="devicetree-overlays"></a>overlays |  Overlays to apply in order: sources with `/plugin/;`, compiled like `src`, or compiled `.dtbo` files. Overlays can refer to the base's labels, such as `&uart0`, and to paths, such as `&{/soc}`.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 
 
+<a id="installer_medium"></a>
+
+## installer_medium
+
+<pre>
+load("@rules_mkosi//mkosi:defs.bzl", "installer_medium")
+
+installer_medium(<a href="#installer_medium-name">name</a>, <a href="#installer_medium-image">image</a>, <a href="#installer_medium-target_devpaths">target_devpaths</a>)
+</pre>
+
+Writes an installation medium for a USB drive from a UEFI release disk image.
+
+The medium is a copy of the image with three changes:
+
+- A partition labelled `rules-mkosi-pristine-esp`, appended after the last partition, holds a block copy of the ESP as
+  built, which the installer copies to the target, so the target counts its boot tries from the start and gets no
+  random seed that booting the medium wrote to the medium's own ESP. The partition has rules_mkosi's own type
+  `d71184bb-51e4-4ece-9f9e-1eb46f515241` and GPT attribute bit 1, so firmware does not mount or boot it, and neither
+  systemd-gpt-auto-generator nor systemd-repart acts on it.
+- The ESP gets `rules-mkosi/installer.conf` with target_devpaths.
+- The ESP's `loader/loader.conf` gets a `default` that matches the boot entry of the "Install" profile of the
+  release's UKI, `<UKI file name>@rules-mkosi-install`, and the UKI loses its boot counter on the medium, such as
+  `os_1+3.efi` becoming `os_1.efi`: systemd-boot 257.10 to 257.13, which Debian 13 ships, give every profile of a
+  boot-counted UKI the same entry ID. A `LoaderEntryDefault` or `LoaderEntryOneShot` EFI variable takes precedence.
+
+The medium does not change the bytes that reach the target, so it does not change the release's version.
+
+Returns InstallerMediumInfo, DefaultInfo with the disk image, its partition metadata and the selector file, and the
+output group raw_image with only the disk image, but no MkosiImageInfo. qemu_ovmf_boot_test boots a medium like an
+image.
+
+**ATTRIBUTES**
+
+
+| Name  | Description | Type | Mandatory | Default |
+| :------------- | :------------- | :------------- | :------------- | :------------- |
+| <a id="installer_medium-name"></a>name |  A unique name for this target.   | <a href="https://bazel.build/concepts/labels#target-names">Name</a> | required |  |
+| <a id="installer_medium-image"></a>image |  The release to install: a UEFI release mkosi_image with unified_kernel_image = "unsigned" and verity = "hash", or a secure_boot_signed_image of one.<br><br>Its UKI must have a profile with `ID=rules-mkosi-install`, which the medium boots by default; the build fails with INSTALLER_PROFILE_MISSING otherwise. An image that derives its version with image_version_from_inputs and declares signing material must be passed as the secure_boot_signed_image that signs it as declared, and an unsigned image must not declare any, as for sysupdate_payload; see docs/sysupdate-ab.md#versions-derived-from-the-inputs.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |
+| <a id="installer_medium-target_devpaths"></a>target_devpaths |  Glob patterns over udev's DEVPATH of the disk to install onto, such as `/devices/pci0000:00/0000:00:06.0/*` for the disk behind one PCI root port.<br><br>Each pattern starts with `/devices/` and contains only letters, digits and the characters `/:._-+!,@~=*?[]^`. The medium's ESP holds them in `rules-mkosi/installer.conf`, so one release serves hardware with different disk layouts without a rebuild. Empty, the default, selects the only empty disk.   | List of strings | optional |  `[]`  |
+
+
 <a id="mkosi_base"></a>
 
 ## mkosi_base
@@ -328,7 +369,7 @@ Use it directly only to inspect the validated deadlines through QemuBootConfigIn
 | <a id="qemu_ovmf_boot_config-diagnostic_bytes"></a>diagnostic_bytes |  Bytes of the end of each log printed on failure; the retained test outputs are capped at 256 KiB.   | Integer | optional |  `65536`  |
 | <a id="qemu_ovmf_boot_config-expected_failure_marker"></a>expected_failure_marker |  Exact serial marker that makes an intentionally failing boot pass before readiness.   | String | optional |  `""`  |
 | <a id="qemu_ovmf_boot_config-http_shares"></a>http_shares |  Targets whose files the guest can download from http://10.0.2.100/<path>/, keyed to their path.<br><br>The files of a directory appear at the top of its path. The guest gets a virtio network interface on QEMU's user network, which reaches only this server; configure it with the static address 10.0.2.15/24 or DHCP.<br><br>Successful file responses carry `Content-Digest: sha-256=:<base64>:` (RFC 9530) with the SHA-256 of the whole file, also for a byte range. A single byte range of a GET or HEAD request gets 206 Partial Content, or 416 if it starts at or after the end of the file or is `bytes=-0`; several ranges get the whole file.   | <a href="https://bazel.build/rules/lib/core/dict">Dictionary: Label -> String</a> | optional |  `{}`  |
-| <a id="qemu_ovmf_boot_config-image"></a>image |  mkosi_image whose raw_image is booted through a QEMU snapshot, leaving the image unchanged.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |
+| <a id="qemu_ovmf_boot_config-image"></a>image |  mkosi_image or installer_medium whose raw_image is booted through a QEMU snapshot, leaving the image unchanged.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |
 | <a id="qemu_ovmf_boot_config-machine_args"></a>machine_args |  QEMU machine and memory arguments.<br><br>Empty, the default, selects the machine and memory of the image's architecture: `q35` with 512 MiB for amd64, `virt` with 1 GiB for arm64. The CPU model and the serial port of the architecture are added either way.   | List of strings | optional |  `[]`  |
 | <a id="qemu_ovmf_boot_config-progress_markers"></a>progress_markers |  Exact serial markers that must appear in this order before readiness_marker.   | List of strings | optional |  `[]`  |
 | <a id="qemu_ovmf_boot_config-qmp_initialization_timeout_seconds"></a>qmp_initialization_timeout_seconds |  Seconds that QEMU may take to accept QMP connections.   | Integer | optional |  `15`  |
@@ -809,6 +850,33 @@ Pinned Debian userspace tools and provenance.
 | <a id="DebianToolsInfo-tree_root"></a>tree_root |  Extracted Debian tools TreeArtifact.    |
 | <a id="DebianToolsInfo-tree_runfiles"></a>tree_runfiles |  Runfiles for the package tree.    |
 | <a id="DebianToolsInfo-user_mode_emulators"></a>user_mode_emulators |  Dict from a foreign Debian architecture, such as `arm64`, to the static user-mode emulator that runs programs of that architecture on the execution platform.    |
+
+
+<a id="InstallerMediumInfo"></a>
+
+## InstallerMediumInfo
+
+<pre>
+load("@rules_mkosi//mkosi:defs.bzl", "InstallerMediumInfo")
+
+InstallerMediumInfo(<a href="#InstallerMediumInfo-architecture">architecture</a>, <a href="#InstallerMediumInfo-format_version">format_version</a>, <a href="#InstallerMediumInfo-image">image</a>, <a href="#InstallerMediumInfo-installer_config">installer_config</a>, <a href="#InstallerMediumInfo-partition_metadata">partition_metadata</a>,
+                    <a href="#InstallerMediumInfo-raw_image">raw_image</a>)
+</pre>
+
+An installation medium from installer_medium.
+
+It is not an MkosiImageInfo, so a medium cannot be passed where a release image is expected.
+
+**FIELDS**
+
+| Name  | Description |
+| :------------- | :------------- |
+| <a id="InstallerMediumInfo-architecture"></a>architecture |  Debian architecture of the release, such as `amd64`.    |
+| <a id="InstallerMediumInfo-format_version"></a>format_version |  Contract version, currently mkosi-installer-medium-v1.    |
+| <a id="InstallerMediumInfo-image"></a>image |  MkosiImageInfo of the release image that the medium installs: the mkosi_image, or the secure_boot_signed_image of it whose ESP, keys and signed binaries the target gets.    |
+| <a id="InstallerMediumInfo-installer_config"></a>installer_config |  The target disk selector that the medium's ESP holds at `rules-mkosi/installer.conf`: comment lines starting with `#`, and one `TargetDevpath=<glob>` line per target_devpaths pattern, in their order.    |
+| <a id="InstallerMediumInfo-partition_metadata"></a>partition_metadata |  Validated, normalized GPT partition layout JSON of the medium, schema mkosi-partition-metadata-v1: the release image's partitions followed by the pristine ESP.    |
+| <a id="InstallerMediumInfo-raw_image"></a>raw_image |  The medium's raw disk image, for `dd` or `mkosi burn`.    |
 
 
 <a id="ManagedPythonTestInfo"></a>
@@ -1334,7 +1402,7 @@ Firmware, serial, QEMU, and boot-evidence logs are written to the test's undecla
 | Name  | Description | Default Value |
 | :------------- | :------------- | :------------- |
 | <a id="qemu_ovmf_boot_test-name"></a>name |  Name of the test. The configuration target is `<name>_config`.   |  none |
-| <a id="qemu_ovmf_boot_test-image"></a>image |  mkosi_image to boot.   |  none |
+| <a id="qemu_ovmf_boot_test-image"></a>image |  mkosi_image or installer_medium to boot.   |  none |
 | <a id="qemu_ovmf_boot_test-secure_boot"></a>secure_boot |  Boot Debian's Secure Boot capable OVMF in Setup Mode instead of the toolchain's OVMF; see docs/secure-boot.md.   |  `False` |
 | <a id="qemu_ovmf_boot_test-timeout"></a>timeout |  Bazel timeout category of the test, passed to the configuration as test_timeout.   |  `"moderate"` |
 | <a id="qemu_ovmf_boot_test-tags"></a>tags |  Tags of the test.   |  `[]` |

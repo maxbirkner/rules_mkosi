@@ -80,10 +80,16 @@ installer_medium(
 `installer_medium` copies the disk image and changes three things; the changes to the ESP use the tools that `secure_boot_signed_image` already uses:
 
 - It appends a partition labelled `rules-mkosi-pristine-esp` that holds a block copy of the ESP as built.
-  Booting the medium changes its ESP: systemd-boot counts down the tries in the UKI's file name and writes `loader/random-seed`, and the medium's `loader/loader.conf` starts the installer.
+  Booting the medium changes its ESP: systemd-boot writes `loader/random-seed`, and the medium's `loader/loader.conf` starts the installer from a UKI without a boot counter.
   The target gets the pristine copy, so its first boot counts its tries from the start and no two devices share a random seed.
+  The partition has its own type, `d71184bb-51e4-4ece-9f9e-1eb46f515241`, so it is neither a second ESP nor a generic Linux data partition that a `repart.d` definition of the release could adopt, and GPT attribute bit 1, which tells firmware not to produce a block I/O protocol for it; [edk2 skips such partitions](https://github.com/tianocore/edk2/blob/edk2-stable202411/MdeModulePkg/Universal/Disk/PartitionDxe/Gpt.c#L739-L744), so firmware never mounts or boots the copy.
 - It writes `rules-mkosi/installer.conf` into the medium's ESP with the target selector, so that one release serves hardware with different disk layouts without a rebuild.
-- It sets `default` in the medium's `loader/loader.conf` to the "Install" profile of the release's UKI, with a pattern such as `<image_id>_<image_version>*.efi@rules-mkosi-install` that still matches once systemd-boot has counted down the tries in the file name.
+- It sets `default` in the medium's `loader/loader.conf` to the "Install" profile of the release's UKI, and removes the boot counter from the UKI's file name on the medium, so that the pattern matches with every systemd-boot since 257 and however often the medium boots.
+  systemd-boot names the entry of a UKI profile after the UKI's file name and the profile's `ID=`, or its index for a profile without an ID, lowercases it, and matches `default` with `efi_fnmatch()` ([`config_find_entry()`](https://github.com/systemd/systemd/blob/v257/src/boot/boot.c#L1765-L1777)).
+  How the boot counter enters the ID differs between versions:
+  257.0 to 257.9 keep it, as in `os_1+3.efi@rules-mkosi-install` ([v257](https://github.com/systemd/systemd/blob/v257/src/boot/boot.c#L2304-L2309)); 257.10 to 257.13, which Debian 13 ships, and 258.1 replace the ID of a boot-counted UKI with the file name without the counter, also for its profiles, so that all of them share the ID `os_1.efi` and `default` cannot select a profile ([v257.13](https://github.com/systemd/systemd/blob/v257.13/src/boot/boot.c#L1362-L1365)); 259 names it `os_1.efi@rules-mkosi-install` ([v259](https://github.com/systemd/systemd/blob/v259/src/boot/boot.c#L2323-L2331)).
+  Without a boot counter, the ID is `<file name>@<profile ID>` in all of them, so the medium's UKI is `os_1.efi`, its `default` is `os_1.efi@rules-mkosi-install`, and booting the medium counts no tries; the pristine ESP keeps the counter for the target.
+  `installer_medium` finds the UKI on the ESP by its digest, so it does not depend on `UnifiedKernelImageFormat=`.
   The erasing profile is never a default; choosing it needs the boot menu.
   A `LoaderEntryDefault` or `LoaderEntryOneShot` EFI variable that a previous operating system set takes precedence over `loader.conf`; new devices have none, and on others the boot menu still offers the profile.
 
@@ -162,7 +168,8 @@ Physical hardware is qualified with the existing `uefi-removable-usb` class of t
 ## Risks to verify during implementation
 
 - `systemd.volatile=overlay` on a dm-verity root in the Debian 13 initrd, and that masking `systemd-repart.service` in the initrd and the root is enough to keep every write off the medium.
-- systemd-boot 257's entry IDs for UKI profiles (`<file name>@<profile ID>`) and the `default` pattern across repeated boots of the medium.
+- ~~systemd-boot 257's entry IDs for UKI profiles (`<file name>@<profile ID>`) and the `default` pattern across repeated boots of the medium.~~
+  Resolved: Debian 13's systemd-boot 257.13 gives every profile of a boot-counted UKI the same entry ID, so the medium's UKI has no boot counter, as [the installation medium](#the-installation-medium) describes; `installer_medium_boot_test` boots the "Install" profile of a medium whose release UKI is boot-counted.
 - systemd-repart 257 reproduces the type, UUID, label, size and every GPT attribute bit of each copied partition from the generated definitions.
 - A target booted while the medium is still attached finds two partitions with each UUID; record which one the initrd picks, and fail the boot test if it can be the medium's.
 - Firmware that keeps a stale boot entry of a previous operating system on the target falls back to the removable-media path.

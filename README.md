@@ -150,6 +150,7 @@ The [API reference](docs/api/defs.md), generated with Stardoc, documents every a
 | `secure_boot_signing_request`, `secure_boot_import_response` | Offline signing of UKIs and ESP boot binaries such as systemd-boot; see [Secure Boot](docs/secure-boot.md). |
 | `secure_boot_signing_manifest` | Lists signing requests for an external signer such as the reference `@rules_mkosi//mkosi:secure_boot_signer`; see [signing in CI](docs/secure-boot.md#signing-in-ci). |
 | `secure_boot_signed_image` | Disk image with signed boot binaries and Secure Boot key auto-enrollment; see [Secure Boot](docs/secure-boot.md#signed-disk-images-and-key-auto-enrollment). |
+| `installer_medium` | Installation medium for a USB drive, derived from a release image; see [installation media](#installation-media). Returns `InstallerMediumInfo`. |
 | `managed_python_test` | Runs a Python test on rules_mkosi's managed interpreter with an empty `PATH`. |
 | `MkosiToolchainInfo`, `MkosiQemuToolchainInfo`, `DebianToolsInfo`, `DebianSnapshotInfo` | Toolchain and snapshot providers for advanced integrations. |
 
@@ -305,6 +306,23 @@ The profile files must be inside the configuration tree.
 Release mode builds the whole UKI with `SignExpectedPcr=no`, because it has no key to sign expected PCRs with, and rejects `SignExpectedPcr=yes` and a profile that sets `SignExpectedPcr=`: mkosi 27.1 needs ukify 258 for a profile that disables it, and the Debian tools ship ukify 257.
 The [UKI metadata](#providers) lists the UKI's base sections under `sections` and each profile under `profiles`, with its index, `ID=`, `TITLE=`, own sections and the command line that applies to it, its own or the base one; building it fails if any profile's command line lacks the image's `roothash=`.
 `sysupdate_payload` and Secure Boot signing treat a multi-profile UKI like any other: one PE file, signed as a whole.
+
+### Installation media
+
+`installer_medium` turns a UEFI release image with a UKI and dm-verity, or a `secure_boot_signed_image` of it, into a disk image for a USB drive that boots the release's "Install" UKI profile, the one with `ID=rules-mkosi-install`, by default:
+
+```starlark
+installer_medium(
+    name = "os_installer",
+    image = ":os",  # Or a secure_boot_signed_image of it.
+    target_devpaths = ["/devices/pci0000:00/0000:00:06.0/*"],
+)
+```
+
+The medium is the image with a partition labelled `rules-mkosi-pristine-esp` appended, which holds a block copy of the ESP as built, `rules-mkosi/installer.conf` on the ESP with one `TargetDevpath=` line per glob over udev's `DEVPATH` in `target_devpaths`, and a `default` in `loader/loader.conf` that matches the "Install" profile's boot entry; the medium's UKI has no boot counter in its file name, because Debian 13's systemd-boot gives every profile of a boot-counted UKI the same entry ID.
+The build fails with `INSTALLER_PROFILE_MISSING` if the release's UKI has no such profile, and analysis fails for an image that declares signing material unless it is the `secure_boot_signed_image` that signs it as declared, as for [`sysupdate_payload`](docs/sysupdate-ab.md#versions-derived-from-the-inputs).
+Its `raw_image` output group holds only the disk image, and `qemu_ovmf_boot_test` boots it like an image.
+[Self-installing images](docs/design/0006-self-installing-images.md) describes the installer that the profile runs.
 
 ### Compressed read-only roots
 
@@ -583,7 +601,7 @@ A Bazel server started without supplementary groups needs a user ACL instead, su
 ## Providers
 
 Select artifacts through provider fields, never by file name or `DefaultInfo` order; `DefaultInfo.files` of `mkosi_image` contains every artifact that is not `None`.
-Without a custom rule, `filegroup(srcs = [":os"], output_group = "raw_image")` or `bazel build --output_groups=raw_image` selects only the raw disk image of `mkosi_image` or `secure_boot_signed_image`.
+Without a custom rule, `filegroup(srcs = [":os"], output_group = "raw_image")` or `bazel build --output_groups=raw_image` selects only the raw disk image of `mkosi_image`, `secure_boot_signed_image` or `installer_medium`.
 [`MkosiImageInfo`](docs/api/defs.md#MkosiImageInfo) has the raw image, build and partition metadata, and the UKI and dm-verity artifacts of release images, and [`MkosiBaseInfo`](docs/api/defs.md#MkosiBaseInfo) the output of `mkosi_base`.
 The [API reference](docs/api/defs.md) lists the fields of every provider; for the update and signing providers see also [A/B updates](docs/sysupdate-ab.md#update-payloads) and [Secure Boot](docs/secure-boot.md).
 `QemuOvmfBootConfigInfo` is a deprecated alias of `QemuBootConfigInfo`.

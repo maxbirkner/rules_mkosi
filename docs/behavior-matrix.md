@@ -175,6 +175,12 @@ With `--signing-time` or `SOURCE_DATE_EPOCH`, it rejects a signing time outside 
 `@rules_mkosi//mkosi:esp_manifest` and the `rules_mkosi_esp_manifest` module of `@rules_mkosi//mkosi:esp_manifest_lib` read the ESP manifest and any other ESP file of a raw disk image with only the Python standard library, on FAT12, FAT16 and FAT32 file systems with 512- or 4096-byte sectors, long and case-insensitive names, and fragmented files.
 They reject an image without one ESP in a valid GPT, reads outside the image, an invalid FAT, looping or broken cluster chains, file sizes that disagree with their chains, directories that share clusters, and manifests of another format, and report a missing file separately; runs of long name slots and directory reads are bounded, so hostile images cannot make them slow.
 
+<!-- behavior:BHV-INSTALLER-MEDIUM -->
+`installer_medium` copies a UEFI release image with a UKI and dm-verity, or a `secure_boot_signed_image` of it, and appends a `rules-mkosi-pristine-esp` partition with its own type and GPT attribute bit 1 that holds the ESP as built byte for byte; the image's partitions stay unchanged.
+The medium's ESP gets `rules-mkosi/installer.conf` with one `TargetDevpath=` line per `target_devpaths` glob, and `loader/loader.conf` a `default` that matches the boot entry `<UKI file name>@rules-mkosi-install` of the UKI, whose boot counter the medium drops from its file name.
+It returns `InstallerMediumInfo` with the medium's partition metadata and no `MkosiImageInfo`, and `qemu_ovmf_boot_test` boots it.
+It rejects images that are not UEFI releases with a UKI and dm-verity, unsigned images that declare signing material, selectors that do not start with `/devices/`, contain other characters, or repeat, and, during the build, a UKI without a profile with `ID=rules-mkosi-install`.
+
 <!-- behavior:BHV-SYSUPDATE-PAYLOAD -->
 `sysupdate_payload` requires a versioned image with an unsigned UKI and dm-verity, optionally substitutes a signed UKI bound to that image, names root and verity artifacts by their root-hash UUIDs, trims them to the bytes that dm-verity covers, optionally compresses them deterministically with xz, rejects mismatching GPT UUIDs, writes `SHA256SUMS` of the shipped files, and exposes `SysupdatePayloadInfo`.
 

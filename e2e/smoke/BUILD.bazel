@@ -3,6 +3,7 @@ load(
     "@rules_mkosi//mkosi:defs.bzl",
     "debian_lock",
     "devicetree",
+    "installer_medium",
     "managed_python_test",
     "mkosi_base",
     "mkosi_config_tree",
@@ -44,6 +45,8 @@ load(
     "image_public_api_test",
     "image_uki_metadata_file",
     "input_version_public_api_test",
+    "installer_medium_partition_metadata_file",
+    "installer_medium_public_api_test",
     "mkosi_python_override_test",
     "public_api_test",
     "raw_image_file",
@@ -114,6 +117,8 @@ behavior_targets(
         ":image_public_provider_test",
         ":immutable_config_tree_public_provider_test",
         ":input_version_payload_test",
+        ":installer_medium_public_provider_test",
+        ":installer_medium_test",
         ":mkosi_python_override_test",
         ":release_demo_architecture_test",
         ":release_demo_artifact_test",
@@ -485,6 +490,61 @@ py_test(
     args = ["$(rootpath :immutable_demo_uki_metadata)"],
     data = [":immutable_demo_uki_metadata"],
     main = "uki_profiles_test.py",
+)
+
+# A medium that installs the release onto the disk behind one PCI root port; the release's UKI has the "Install" profile
+# of the configuration tree.
+installer_medium(
+    name = "immutable_demo_installer",
+    image = ":immutable_demo",
+    target_devpaths = ["/devices/pci0000:00/0000:00:06.0/*"],
+)
+
+installer_medium_public_api_test(
+    name = "installer_medium_public_provider_test",
+    image = ":immutable_demo",
+    target_under_test = ":immutable_demo_installer",
+)
+
+# What a consumer writes to a USB drive: only the medium's disk image.
+filegroup(
+    name = "immutable_demo_installer_raw",
+    srcs = [":immutable_demo_installer"],
+    output_group = "raw_image",
+)
+
+installer_medium_partition_metadata_file(
+    name = "immutable_demo_installer_partition_metadata",
+    medium = ":immutable_demo_installer",
+)
+
+raw_image_file(
+    name = "immutable_demo_raw",
+    image = ":immutable_demo",
+)
+
+image_partition_metadata_file(
+    name = "immutable_demo_partition_metadata",
+    image = ":immutable_demo",
+)
+
+py_test(
+    name = "installer_medium_test",
+    srcs = ["installer_medium_test.py"],
+    args = [
+        "$(rootpath :immutable_demo_installer_raw)",
+        "$(rootpath :immutable_demo_installer_partition_metadata)",
+        "$(rootpath :immutable_demo_raw)",
+        "$(rootpath :immutable_demo_partition_metadata)",
+    ],
+    data = [
+        ":immutable_demo_installer_partition_metadata",
+        ":immutable_demo_installer_raw",
+        ":immutable_demo_partition_metadata",
+        ":immutable_demo_raw",
+    ],
+    main = "installer_medium_test.py",
+    deps = ["@rules_mkosi//mkosi:esp_manifest_lib"],
 )
 
 verity_corrupted_image(

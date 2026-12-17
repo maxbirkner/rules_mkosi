@@ -37,6 +37,7 @@ load(
     "unsupported_version_test",
 )
 load(":extra_packages_test.bzl", "extra_packages_test_suite")
+load(":installer_medium_test.bzl", "installer_medium_field_file", "installer_medium_test_suite")
 load(":mkosi_base_test.bzl", "mkosi_base_test_suite")
 load(
     ":mkosi_image_test.bzl",
@@ -391,6 +392,10 @@ behavior_targets(
         ":image_version_test",
         ":input_version_artifact_test",
         ":input_version_test",
+        ":installer_medium_analysis_tests",
+        ":installer_medium_artifact_test",
+        ":installer_medium_boot_test",
+        ":installer_medium_unit_test",
         ":immutable_release_provider_test",
         ":mkosi_base_analysis_tests",
         ":mkosi_contract_test",
@@ -756,6 +761,113 @@ extra_packages_test_suite(name = "extra_packages_analysis_tests")
 devicetrees_test_suite(name = "devicetrees_analysis_tests")
 
 uki_profiles_test_suite(name = "uki_profiles_analysis_tests")
+
+installer_medium_test_suite(name = "installer_medium_analysis_tests")
+
+py_test(
+    name = "installer_medium_unit_test",
+    srcs = [
+        "installer_medium_unit_test.py",
+        "partition_metadata_test.py",
+        "//mkosi/private:esp_files.py",
+        "//mkosi/private:gpt_partitions.py",
+        "//mkosi/private:installer_medium.py",
+        "//mkosi/private:launcher_tool.py",
+        "//mkosi/private:partition_metadata.py",
+        "//mkosi/private:sibling_loader.py",
+    ],
+    main = "installer_medium_unit_test.py",
+)
+
+[
+    installer_medium_field_file(
+        name = "{}_{}".format(medium, field),
+        field = field,
+        medium = ":" + medium,
+    )
+    for medium in ("installer_medium", "installer_medium_secure_boot")
+    for field in ("partition_metadata", "raw_image")
+]
+
+[
+    image_field_file(
+        name = "{}_{}".format(image, field),
+        field = field,
+        image = ":" + image,
+    )
+    for image in ("installer_medium_release", "installer_medium_secure_boot_release")
+    for field in ("partition_metadata", "raw_image")
+]
+
+# Checks the media of the unsigned and the Secure Boot signed release against the images that they derive from.
+py_test(
+    name = "installer_medium_artifact_test",
+    srcs = [
+        "installer_medium_artifact_test.py",
+        "runfile_paths.py",
+        "//mkosi/private:gpt_partitions.py",
+        "//mkosi/private:partition_metadata.py",
+        "//mkosi/private:sibling_loader.py",
+    ],
+    args = [
+        "$(rootpath :{}_{})".format(target, field)
+        for target in (
+            "installer_medium",
+            "installer_medium_release",
+            "installer_medium_secure_boot",
+            "installer_medium_secure_boot_release",
+        )
+        for field in ("raw_image", "partition_metadata")
+    ],
+    data = [
+        ":{}_{}".format(target, field)
+        for target in (
+            "installer_medium",
+            "installer_medium_release",
+            "installer_medium_secure_boot",
+            "installer_medium_secure_boot_release",
+        )
+        for field in ("raw_image", "partition_metadata")
+    ],
+    main = "installer_medium_artifact_test.py",
+    deps = [
+        "//mkosi:esp_manifest_lib",
+        "@rules_python//python/runfiles",
+    ],
+)
+
+# Boots the signed medium in Setup Mode: systemd-boot enrolls the test keys and resets, and then boots the default entry
+# of the medium's loader.conf. A unit that the credentials add reports the entry that systemd-boot selected if the
+# kernel command line is the "Install" profile's, which is the UKI's third profile, so the entry ID, not the profile's
+# index, selected it.
+qemu_ovmf_boot_test(
+    name = "installer_medium_boot_test",
+    allow_reboot = True,
+    credentials = {
+        "systemd.extra-unit.rules-mkosi-installer-entry.service": (
+            "[Unit]\nDefaultDependencies=no\nBefore=systemd-poweroff.service\n" +
+            "[Service]\nType=oneshot\nStandardOutput=tty\nTTYPath=/dev/console\n" +
+            "ExecStart=/bin/sh -c \"" +
+            "grep -qw rules_mkosi.test_profile=install /proc/cmdline || { echo rules-mkosi entry: other; exit; }; " +
+            "echo rules-mkosi entry: $$(tr -cd a-z0-9+@._- < " +
+            "/sys/firmware/efi/efivars/LoaderEntrySelected-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f)\"\n"
+        ),
+        "systemd.unit-dropin.poweroff.target": "[Unit]\nWants=rules-mkosi-installer-entry.service\n",
+    },
+    image = ":installer_medium_secure_boot",
+    machine_args = [
+        "-machine",
+        "q35",
+        "-m",
+        "2048M",
+    ],
+    progress_markers = [
+        "Custom Secure Boot keys successfully enrolled, rebooting the system now!",
+        "EFI stub: UEFI Secure Boot is enabled.",
+    ],
+    readiness_marker = "rules-mkosi entry: rules-mkosi-installer_1.efi@rules-mkosi-install",
+    secure_boot = True,
+)
 
 [
     image_field_file(

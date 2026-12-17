@@ -1,5 +1,6 @@
 """OVMF adapter for the serial boot lifecycle."""
 
+load(":installer_medium.bzl", "InstallerMediumInfo")
 load(":mkosi_image.bzl", "MkosiImageInfo")
 load(
     ":qemu_boot_test.bzl",
@@ -107,6 +108,13 @@ def _shares(ctx):
     }
     return config, [directory for directory, _ in shares] + [file for _, files in http_shares for file in files]
 
+def _select_disk(target):
+    """Returns the raw disk image of an mkosi_image or installer_medium and the provider that describes it."""
+    info = target[InstallerMediumInfo] if InstallerMediumInfo in target else target[MkosiImageInfo]
+    if info.raw_image == None:
+        fail("image must provide MkosiImageInfo.raw_image for the OVMF raw-disk adapter")
+    return info.raw_image, info
+
 def _select_guest(ctx, info):
     """Returns the image's architecture and the QEMU toolchain's guest settings for it."""
 
@@ -118,10 +126,7 @@ def _select_guest(ctx, info):
     return architecture, guests[architecture]
 
 def _qemu_ovmf_boot_config_impl(ctx):
-    info = ctx.attr.image[MkosiImageInfo]
-    image = info.raw_image
-    if image == None:
-        fail("image must provide MkosiImageInfo.raw_image for the OVMF raw-disk adapter")
+    image, info = _select_disk(ctx.attr.image)
     validate_lifecycle(ctx)
     if any([not marker for marker in ctx.attr.progress_markers]):
         fail("progress_markers must contain only nonempty markers")
@@ -192,6 +197,12 @@ Successful file responses carry `Content-Digest: sha-256=:<base64>:` (RFC 9530) 
 also for a byte range. A single byte range of a GET or HEAD request gets 206 Partial Content, or 416 if it starts at
 or after the end of the file or is `bytes=-0`; several ranges get the whole file.""",
         ),
+        "image": attr.label(
+            mandatory = True,
+            providers = [[MkosiImageInfo], [InstallerMediumInfo]],
+            doc = """mkosi_image or installer_medium whose raw_image is booted through a QEMU snapshot, leaving the
+image unchanged.""",
+        ),
         "progress_markers": attr.string_list(
             doc = "Exact serial markers that must appear in this order before readiness_marker.",
         ),
@@ -232,7 +243,7 @@ def qemu_ovmf_boot_test(name, image, secure_boot = False, timeout = "moderate", 
 
     Args:
       name: Name of the test. The configuration target is `<name>_config`.
-      image: mkosi_image to boot.
+      image: mkosi_image or installer_medium to boot.
       secure_boot: Boot Debian's Secure Boot capable OVMF in Setup Mode instead of the toolchain's OVMF; see
         docs/secure-boot.md.
       timeout: Bazel timeout category of the test, passed to the configuration as test_timeout.

@@ -13,7 +13,6 @@ import hashlib
 import json
 import os
 import runpy
-import shlex
 import shutil
 import struct
 import subprocess
@@ -36,10 +35,7 @@ ESP_MANIFEST_FORMAT = "mkosi-secure-boot-esp-manifest-v1"
 # systemd-boot reads only fixed names below /loader/, such as loader.conf, entries/ and keys/<name>/<variable>.auth,
 # so it ignores this file.
 ESP_MANIFEST = "loader/rules_mkosi-secure-boot.json"
-_LOADER_CONF = "loader/loader.conf"
 _KEYS = "loader/keys/auto"
-# Earliest FAT timestamp; used when the ESP holds no file to take a timestamp from.
-_FAT_EPOCH = 315532800
 # The (signature type, signature data) pairs of the EFI_SIGNATURE_LISTs of an .auth file.
 _SignatureLists = list[tuple[uuid.UUID, list[bytes]]]
 
@@ -279,19 +275,6 @@ def _check_db_trusts(
             raise _untrusted([esp_path])
 
 
-def _find(tree_paths: Iterable[str], esp_path: str) -> str | None:
-    """Returns the existing path that a case-insensitive FAT lookup of esp_path finds, or None."""
-    return next((path for path in tree_paths if path.lower() == esp_path.lower()), None)
-
-
-def _loader_conf(tree: Path, mode: str) -> tuple[str, str]:
-    """Returns the ESP path and content of loader.conf with exactly one secure-boot-enroll line."""
-    existing = _find(esp_files.tree_files(tree), _LOADER_CONF)
-    lines = (tree / existing).read_text(encoding="utf-8").splitlines() if existing else []
-    kept = [line for line in lines if line.split()[:1] != ["secure-boot-enroll"]]
-    return existing or _LOADER_CONF, "\n".join([*kept, "secure-boot-enroll " + mode]) + "\n"
-
-
 def _changes(
     args: argparse.Namespace,
     scratch: Path,
@@ -310,60 +293,22 @@ def _changes(
         _check_db_trusts(args, scratch, keys["db"][1], replacements, tree, presigned)
         for name, (path, _) in sorted(keys.items()):
             changes[_KEYS + "/" + name + ".auth"] = path
-        esp_path, content = _loader_conf(tree, args.secure_boot_enroll)
+        esp_path, content = esp_files.set_loader_option(tree, "secure-boot-enroll", args.secure_boot_enroll)
         loader_conf = scratch / "loader.conf"
         loader_conf.write_text(content, encoding="utf-8")
         changes[esp_path] = loader_conf
     manifest = build_esp_manifest(replacements, keys, args.secure_boot_enroll)
     manifest_file = scratch / "manifest.json"
     manifest_file.write_text(_dump_json(manifest), encoding="utf-8")
-    changes[_find(esp_files.tree_files(tree), ESP_MANIFEST) or ESP_MANIFEST] = manifest_file
+    changes[esp_files.find_path(esp_files.tree_files(tree), ESP_MANIFEST) or ESP_MANIFEST] = manifest_file
     return changes, manifest
-
-
-def _missing_directories(tree: Path, changes: Iterable[str]) -> list[str]:
-    """Returns the ESP directories that the changed files need and the ESP lacks, parents first."""
-    existing = {str(path.relative_to(tree)).lower() for path in tree.rglob("*") if path.is_dir()}
-    needed = {str(parent) for esp_path in changes for parent in Path(esp_path).parents if str(parent) != "."}
-    return sorted((directory for directory in needed if directory.lower() not in existing), key=len)
-
-
-def _apply(args: argparse.Namespace, scratch: Path, esp_image: Path, tree: Path, changes: Mapping[str, Path]) -> None:
-    """Copies the changes into esp_image with stable timestamps and copies the result to scratch/verify."""
-    timestamps = [int((tree / path).stat().st_mtime) for path in esp_files.tree_files(tree)]
-    epoch = max(timestamps, default=_FAT_EPOCH)
-    stage = scratch / "stage"
-    stage.mkdir()
-    image = shlex.quote(launcher_tool.namespace_path(args.tools, esp_image))
-    lines = [
-        "/usr/bin/mmd -i {} {}".format(image, shlex.quote("::/" + directory))
-        for directory in _missing_directories(tree, changes)
-    ]
-    for index, (esp_path, source) in enumerate(sorted(changes.items())):
-        staged = stage / str(index)
-        shutil.copyfile(source, staged)
-        os.utime(staged, (epoch, epoch))
-        staged_path = launcher_tool.namespace_path(args.tools, staged)
-        lines.append("/usr/bin/mcopy -o -m -i {} {} {}".format(image, staged_path, shlex.quote("::/" + esp_path)))
-    lines.append(esp_files.copy_tree_command(args.tools, esp_image, scratch / "verify"))
-    esp_files.run_script(args.tools, scratch, lines, {"SOURCE_DATE_EPOCH": str(epoch), "TZ": "UTC"})
-
-
-def _verify(scratch: Path, changes: Mapping[str, Path]) -> None:
-    """Fails unless every changed ESP file now holds its source's bytes."""
-    verify = scratch / "verify"
-    files = esp_files.tree_files(verify)
-    for esp_path, source in changes.items():
-        found = _find(files, esp_path)
-        if found is None or (verify / found).read_bytes() != Path(source).read_bytes():
-            raise ValueError("the rewritten ESP does not hold {}".format(esp_path))
 
 
 def _metadata(manifest: dict[str, object], changes: Collection[str]) -> dict[str, object]:
     """Returns the record of the build: the ESP manifest's fields with the changed ESP paths."""
     return manifest | {
         "changed_esp_paths": sorted(changes),
-        "esp_manifest": _find(sorted(changes), ESP_MANIFEST),
+        "esp_manifest": esp_files.find_path(sorted(changes), ESP_MANIFEST),
         "format_version": FORMAT,
     }
 
@@ -382,8 +327,7 @@ def sign_image(args: argparse.Namespace) -> None:
         )
         presigned = _assign(tree, replacements)
         changes, manifest = _changes(args, scratch, tree, replacements, presigned)
-        _apply(args, scratch, esp_image, tree, changes)
-        _verify(scratch, changes)
+        esp_files.write_files(args.tools, scratch, esp_image, tree, changes)
         Path(args.output).unlink(missing_ok=True)
         esp_files.copy_range(args.image, args.output, 0, os.path.getsize(args.image))
         esp_files.copy_range(esp_image, args.output, 0, esp_image.stat().st_size, offset, sparse=False)
