@@ -248,7 +248,7 @@ Before the second build, its output root runs the Debian tools launcher outside 
 An image target registers staging when needed, one `MkosiImage` action, and normalized metadata; outputs are uncompressed raw disks.
 
 <!-- behavior:BHV-RELEASE-RUNTIME -->
-Release builds use only the authenticated snapshot, block the network, remove APT sources, reject host-dependent configuration, and record reproducibility and snapshot metadata.
+Release builds use only the authenticated snapshot, block the network, remove APT sources, reject host-dependent configuration and signing or encryption keys, and record reproducibility and snapshot metadata.
 
 <!-- behavior:BHV-SYSUPDATE-LIFECYCLE -->
 A versioned UEFI image updates itself from a read-only payload into its `_empty` slots, boots the new release from its compressed erofs verity root, and blesses it at `boot-complete.target`.

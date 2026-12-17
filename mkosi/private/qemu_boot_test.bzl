@@ -134,20 +134,20 @@ def validate_lifecycle(ctx):
     if not ctx.attr.shutdown_markers or any([not marker for marker in ctx.attr.shutdown_markers]):
         fail("shutdown_markers must contain nonempty markers")
 
-def validate_deadlines(ctx):
-    """Fails unless the lifecycle deadlines and a cleanup margin fit the Bazel test timeout category.
+def validate_deadlines(ctx, boots = 1):
+    """Fails unless the lifecycle deadlines of every boot and a cleanup margin fit the Bazel test timeout category.
 
     Args:
       ctx: Rule context with BOOT_CONFIG_ATTRS.
+      boots: Number of QEMU boots of the test, each with the same deadlines.
     """
     if ctx.attr.test_timeout not in _TEST_TIMEOUT_SECONDS:
         fail("timeout must be short, moderate, or long; eternal is not supported")
-    lifecycle_seconds = (
+    lifecycle_seconds = boots * (
         ctx.attr.qmp_initialization_timeout_seconds +
         ctx.attr.boot_timeout_seconds +
-        ctx.attr.shutdown_timeout_seconds +
-        _CLEANUP_MARGIN_SECONDS
-    )
+        ctx.attr.shutdown_timeout_seconds
+    ) + _CLEANUP_MARGIN_SECONDS
     if lifecycle_seconds > _TEST_TIMEOUT_SECONDS[ctx.attr.test_timeout]:
         fail(
             ("boot lifecycle deadlines (%d seconds including cleanup margin) " +
@@ -228,7 +228,7 @@ def boot_config_outputs(ctx, guest, config, image, firmware_files, extra_files =
 # Common attributes that apply to both the test and its configuration.
 _SHARED_COMMON_ATTRS = ["exec_compatible_with", "target_compatible_with", "visibility"]
 
-def boot_test(name, config_rule, timeout, tags, testonly = None, **config_attrs):
+def boot_test(name, config_rule, timeout, tags, testonly = None, scripts = [], **config_attrs):
     """Declares a boot configuration with config_rule and the boot_test.py test that uses it.
 
     Args:
@@ -237,6 +237,7 @@ def boot_test(name, config_rule, timeout, tags, testonly = None, **config_attrs)
       timeout: Bazel test timeout category.
       tags: Test tags.
       testonly: testonly of the test; None keeps the default of test rules.
+      scripts: Further scripts in mkosi/private that boot_test.py loads for this configuration.
       **config_attrs: Further config_rule attributes and the common attributes in _SHARED_COMMON_ATTRS.
     """
     common_attrs = {key: value for key, value in config_attrs.items() if key in _SHARED_COMMON_ATTRS}
@@ -260,7 +261,7 @@ def boot_test(name, config_rule, timeout, tags, testonly = None, **config_attrs)
             "@rules_mkosi//mkosi/private:http_share.py",
             "@rules_mkosi//mkosi/private:sibling_loader.py",
             ":{}".format(config_name),
-        ],
+        ] + scripts,
         timeout = timeout,
         tags = tags,
         **test_attrs

@@ -645,6 +645,24 @@ class ReleaseConfigurationTest(_WrapperTest):
             with self.subTest(message=message):
                 _expect_exit(lambda configuration=configuration: _validate(wrapper, configuration, [root]), message)
 
+    def test_signing_and_encryption_keys_inside_declared_trees_are_rejected(self) -> None:
+        wrapper, root = self.wrapper, self.root
+        for setting, value, label in (
+            ("secure_boot_key", root / "mkosi.key", "SecureBootKey="),
+            ("secure_boot_certificate", root / "mkosi.crt", "SecureBootCertificate="),
+            ("verity_key", root / "mkosi.key", "VerityKey="),
+            ("verity_certificate", root / "mkosi.crt", "VerityCertificate="),
+            ("sign_expected_pcr_key", root / "mkosi.key", "SignExpectedPcrKey="),
+            ("sign_expected_pcr_certificate", root / "mkosi.crt", "SignExpectedPcrCertificate="),
+            ("passphrase", root / "mkosi.passphrase", "Passphrase="),
+            ("key", "0123456789ABCDEF", "Key="),
+        ):
+            with self.subTest(setting=setting):
+                _expect_exit(
+                    lambda setting=setting, value=value: _validate(wrapper, _configuration(**{setting: value}), [root]),
+                    "release configuration {} is not supported".format(label),
+                )
+
     def test_signed_expected_pcrs_are_rejected(self) -> None:
         wrapper, root = self.wrapper, self.root
         configuration = _configuration(sign_expected_pcr=types.SimpleNamespace(value="enabled"))

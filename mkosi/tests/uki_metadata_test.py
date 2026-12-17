@@ -3,46 +3,13 @@
 import os
 import pathlib
 import shutil
-import struct
 import unittest
 from collections.abc import Sequence
 
 from mkosi.private import uki_metadata
+from mkosi.tests.pe_fixture import build_pe
 
 ROOT_HASH = "ab" * 32
-_FILE_ALIGNMENT = 0x200
-_SECTION_ALIGNMENT = 0x1000
-_HEADERS_SIZE = 0x400
-
-
-def build_pe(sections: Sequence[tuple[str, bytes]]) -> bytes:
-    """Returns a PE/COFF image with one section of each (name, content), in order, as ukify lays out a UKI."""
-    optional = 0x98
-    section_table = optional + 0xF0
-    headers = bytearray(_HEADERS_SIZE)
-    headers[:2] = b"MZ"
-    struct.pack_into("<I", headers, 0x3C, 0x80)
-    headers[0x80:0x84] = b"PE\0\0"
-    struct.pack_into("<HHIIIHH", headers, 0x84, 0x8664, len(sections), 0, 0, 0, 0xF0, 0x22)
-    struct.pack_into("<H", headers, optional, 0x20B)
-    struct.pack_into("<Q", headers, optional + 24, 0x400000)
-    struct.pack_into("<II", headers, optional + 32, _SECTION_ALIGNMENT, _FILE_ALIGNMENT)
-    struct.pack_into("<I", headers, optional + 60, _HEADERS_SIZE)
-    struct.pack_into("<H", headers, optional + 68, 10)
-    struct.pack_into("<I", headers, optional + 108, 16)
-    body = bytearray()
-    virtual_address = _SECTION_ALIGNMENT
-    for index, (name, content) in enumerate(sections):
-        raw_size = -(-len(content) // _FILE_ALIGNMENT) * _FILE_ALIGNMENT
-        entry = section_table + index * 40
-        headers[entry : entry + 8] = name.encode().ljust(8, b"\0")
-        struct.pack_into(
-            "<IIII", headers, entry + 8, len(content), virtual_address, raw_size, _HEADERS_SIZE + len(body)
-        )
-        body += content.ljust(raw_size, b"\0")
-        virtual_address += -(-max(len(content), 1) // _SECTION_ALIGNMENT) * _SECTION_ALIGNMENT
-    struct.pack_into("<I", headers, optional + 56, virtual_address)
-    return bytes(headers + body)
 
 
 def build_base_sections(cmdline: str | None = "console=ttyS0 roothash=" + ROOT_HASH) -> list[tuple[str, bytes]]:

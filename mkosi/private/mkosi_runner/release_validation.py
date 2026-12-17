@@ -191,6 +191,20 @@ _FINALIZE_PACKAGE_RULES = _set_rules(
     )
 )
 
+# Release mode signs outside the image build, with signing requests, so it never reads signing or encryption keys.
+_KEY_RULES = _set_rules(
+    (
+        ("secure_boot_key", "SecureBootKey="),
+        ("secure_boot_certificate", "SecureBootCertificate="),
+        ("verity_key", "VerityKey="),
+        ("verity_certificate", "VerityCertificate="),
+        ("sign_expected_pcr_key", "SignExpectedPcrKey="),  # gitleaks:allow (a setting name, not a secret)
+        ("sign_expected_pcr_certificate", "SignExpectedPcrCertificate="),
+        ("passphrase", "Passphrase="),
+        ("key", "Key="),
+    )
+)
+
 _HOST_MODULE_RULES = tuple(
     (name, _includes_host(name)) for name in ("kernel_modules_include", "kernel_modules_initrd_include")
 )
@@ -394,6 +408,12 @@ def _check_verity_hash_sizes(config: MkosiConfig, context: _Context) -> None:
 
 def _check_unsupported(config: MkosiConfig, context: _Context) -> None:
     _reject_first(config, _UNSUPPORTED_RULES, "release configuration {} is not supported")
+    _reject_first(
+        config,
+        _KEY_RULES,
+        "release configuration {} is not supported: release mode keeps signing and encryption keys out of image "
+        "builds; sign release images with secure_boot_signing_request and sysupdate_signing_request",
+    )
 
 
 def _check_pcr_signing(config: MkosiConfig, context: _Context) -> None:

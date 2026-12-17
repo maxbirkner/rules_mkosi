@@ -13,6 +13,8 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from mkosi.tests import pe_fixture
+
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import secure_boot_fixtures
 
@@ -28,11 +30,11 @@ class SecureBootBoundaryTest(unittest.TestCase):
         self.work = pathlib.Path("secure-boot-boundary-work") / self._testMethodName
         self.work.mkdir(parents=True, exist_ok=True)
         self.unsigned = self.work / "unsigned.efi"
-        self.unsigned.write_bytes(secure_boot_fixtures.minimal_pe())
+        self.unsigned.write_bytes(pe_fixture.build_minimal_pe())
         self.cert = self.work / "certificate.pem"
         self.signed = self.work / "signed.efi"
         self.other_unsigned = self.work / "same-layout-other.efi"
-        self.other_unsigned.write_bytes(secure_boot_fixtures.minimal_pe(b"other payload"))
+        self.other_unsigned.write_bytes(pe_fixture.build_minimal_pe(b"other payload"))
         self.other_signed = self.work / "same-layout-other-signed.efi"
         self.sign(self.cert, "private-scratch", (self.unsigned, self.signed), (self.other_unsigned, self.other_signed))
         self.request = self.work / "request.json"
@@ -285,7 +287,7 @@ class SecureBootBoundaryTest(unittest.TestCase):
             "truncated-optional": lambda data: struct.pack_into("<H", data, 0x80 + 20, 112),
             "bad-headers": lambda data: struct.pack_into("<I", data, 0x98 + 60, 0x180),
         }.items():
-            candidate = bytearray(secure_boot_fixtures.minimal_pe())
+            candidate = bytearray(pe_fixture.build_minimal_pe())
             mutate(candidate)
             path = self.work / (name + ".efi")
             path.write_bytes(candidate)
@@ -311,7 +313,7 @@ class SecureBootBoundaryTest(unittest.TestCase):
 
     def test_wrong_certificate_algorithm_request_and_different_uki_are_rejected(self) -> None:
         other_unsigned = self.work / "other.efi"
-        other_unsigned.write_bytes(secure_boot_fixtures.minimal_pe(b"different valid UKI"))
+        other_unsigned.write_bytes(pe_fixture.build_minimal_pe(b"different valid UKI"))
         other_cert = self.work / "other.pem"
         other_signed = self.work / "other-signed.efi"
         self.sign(other_cert, "other-private", (other_unsigned, other_signed))

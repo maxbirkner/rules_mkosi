@@ -11,10 +11,10 @@ The image is copied sparsely, and three things change:
 
 Every other byte of the image stays as built, so the result is deterministic for the same inputs.
 
-systemd-boot 257.0 to 257.9 names the entry of a UKI profile "<file name>@<profile ID>", with the boot counter in the
-file name, 257.10 to 257.13 and 258.1 drop the counter and with it the profile suffix, so that every profile of a
-boot-counted UKI has the same entry ID, and 259 names it "<file name without counter>@<profile ID>". Only the entry
-of a UKI without a boot counter has the same ID "<file name>@<profile ID>" in all of them.
+systemd-boot 257.0 to 257.9 and 258.0 name the entry of a UKI profile "<file name>@<profile ID>", with the boot
+counter in the file name, 257.10 to 257.13 and 258.1 drop the counter and with it the profile suffix, so that every
+profile of a boot-counted UKI has the same entry ID, and 259 names it "<file name without counter>@<profile ID>". Only
+the entry of a UKI without a boot counter has the same ID "<file name>@<profile ID>" in all of them.
 """
 
 import argparse
