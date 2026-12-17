@@ -30,6 +30,8 @@ jobs:
       - name: Set up Bazel
         uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # v0.19.0
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
 
