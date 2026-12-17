@@ -3,7 +3,7 @@
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load(
     "//mkosi:defs.bzl",
-    "MkosiImageInfo",
+    "MkosiConfigTreeInfo",
     "mkosi_config_tree",
     "mkosi_image",
     "secure_boot_ephemeral_test_fixture",
@@ -12,29 +12,51 @@ load(
     "secure_boot_signing_request",
     "sysupdate_payload",
 )
-load(":analysis_test_helpers.bzl", "option_value", "single_action")
+load(":analysis_test_helpers.bzl", "single_action")
 
 _SYSTEMD_BOOT = "EFI/systemd/systemd-bootx64.efi"
 
-def _uki_metadata_test_impl(ctx):
+_PROFILE = "mkosi.uki-profiles/10-consumer.conf"
+
+def _staged_arguments(argv):
+    """Returns the {destination: source} of the --mapping and --source-file arguments of a staging command line."""
+    return {
+        argv[index + 2]: argv[index + 1]
+        for index, argument in enumerate(argv)
+        if argument in ("--mapping", "--source-file")
+    }
+
+def _profile_staged_test_impl(ctx):
     env = analysistest.begin(ctx)
-    info = analysistest.target_under_test(env)[MkosiImageInfo]
-    action = single_action(env, "MkosiUkiMetadata")
-    asserts.equals(env, info.uki.path, option_value(action.argv, "--uki"))
-    asserts.equals(env, info.root_hash.path, option_value(action.argv, "--root-hash"))
-    asserts.equals(env, [info.uki_metadata], action.outputs.to_list())
-    inputs = action.inputs.to_list()
-    asserts.true(env, info.uki in inputs and info.root_hash in inputs)
+    action = single_action(env, "MkosiConfigTree")
+    source = ctx.label.package + "/testdata/uki-profiles-config/" + _PROFILE
+    asserts.equals(env, source, _staged_arguments(action.argv).get(_PROFILE))
+    asserts.true(env, source in [file.path for file in action.inputs.to_list()], source)
     return analysistest.end(env)
 
-# The UKI metadata of a dm-verity release checks every profile's command line against the image's own root hash.
-_uki_metadata_test = analysistest.make(_uki_metadata_test_impl)
+# The consumer profile is a declared file of the assembled configuration tree, where mkosi finds it.
+_profile_staged_test = analysistest.make(_profile_staged_test_impl)
+
+def _config_staged_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    tree = ctx.attr.config_tree[MkosiConfigTreeInfo].tree
+    stage = single_action(env, "MkosiStageInputs")
+    asserts.equals(env, tree.path, _staged_arguments(stage.argv).get("."))
+    asserts.true(env, tree in stage.inputs.to_list())
+    return analysistest.end(env)
+
+# The image stages that tree as its configuration, whose files release validation counts as declared.
+_config_staged_test = analysistest.make(
+    _config_staged_test_impl,
+    attrs = {"config_tree": attr.label(mandatory = True, providers = [MkosiConfigTreeInfo])},
+)
 
 def _declare_release():
     """Declares a finalization of two_stage_base whose UKI has the consumer profile of its configuration tree."""
     mkosi_config_tree(
         name = "uki_profiles_config_tree",
-        src = "testdata/uki-profiles-config",
+        srcs = native.glob(["testdata/uki-profiles-config/**"]),
+        strip_prefix = "testdata/uki-profiles-config",
     )
     mkosi_image(
         name = "uki_profiles_release",
@@ -95,11 +117,19 @@ def uki_profiles_test_suite(name):
     """
     _declare_release()
     _declare_secure_boot()
-    _uki_metadata_test(
-        name = "uki_profiles_metadata_analysis_test",
+    _profile_staged_test(
+        name = "uki_profiles_config_tree_analysis_test",
+        target_under_test = ":uki_profiles_config_tree",
+    )
+    _config_staged_test(
+        name = "uki_profiles_staged_config_analysis_test",
+        config_tree = ":uki_profiles_config_tree",
         target_under_test = ":uki_profiles_release",
     )
     native.test_suite(
         name = name,
-        tests = [":uki_profiles_metadata_analysis_test"],
+        tests = [
+            ":uki_profiles_config_tree_analysis_test",
+            ":uki_profiles_staged_config_analysis_test",
+        ],
     )
