@@ -79,7 +79,7 @@
   "sources": [
     {
       "channel": "trixie main",
-      "url": "https://snapshot.debian.org/archive/debian/20260912T080811Z"
+      "url": "https://snapshot.debian.org/archive/debian/20261217T023426Z"
     }
   ],
   "version": 1

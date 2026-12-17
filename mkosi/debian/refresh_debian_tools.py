@@ -7,9 +7,10 @@ Run it from the root module:
 
 It points the amd64 and arm64 specifications at the snapshot, regenerates both locks, and rewrites the snapshot, the
 lock and archive digests, and optionally the static Python pins of both CPUs in provenance.bzl. It also moves the test
-configurations and README examples from the old snapshot to the new one. The archive digests are the SHA-256 of
-@mkosi_debian_tools//:tree and @mkosi_debian_tools//arm64:tree, which the command builds with Bazel after it has
-written the new locks; building the arm64 archive only unpacks packages, so any host can do it.
+configurations, the Secure Boot OVMF download, and README examples from the old snapshot and its Unix time to the new
+ones. The archive digests are the SHA-256 of @mkosi_debian_tools//:tree and @mkosi_debian_tools//arm64:tree, which the
+command builds with Bazel after it has written the new locks; building the arm64 archive only unpacks packages, so any
+host can do it.
 """
 
 import argparse
@@ -45,7 +46,13 @@ ARCHIVES = (
     ("@mkosi_debian_tools//arm64:tree", "DEBIAN_TOOLS_ARM64_ARCHIVE_SHA256"),
 )
 # Files and directories whose snapshot references follow the built-in snapshot.
-SNAPSHOT_USERS = ("README.md", "mkosi/tests/testdata", "e2e/smoke/testdata")
+SNAPSHOT_USERS = (
+    "README.md",
+    "mkosi/qemu_versions.bzl",
+    "mkosi/tests/arm64",
+    "mkosi/tests/testdata",
+    "e2e/smoke/testdata",
+)
 
 _SNAPSHOT = re.compile(r"[0-9]{8}T[0-9]{6}Z")
 _SNAPSHOT_URL = "https://snapshot.debian.org/archive/debian/{}"
@@ -106,11 +113,12 @@ def _update(path: pathlib.Path, transform: Callable[[str], str]) -> None:
 
 
 def _snapshot_files(workspace: pathlib.Path, snapshot: str) -> Iterator[pathlib.Path]:
-    """Yields the regular files of SNAPSHOT_USERS that mention snapshot."""
+    """Yields the regular files of SNAPSHOT_USERS that mention snapshot or its Unix time."""
+    references = (snapshot.encode(), str(snapshot_epoch(snapshot)).encode())
     for name in SNAPSHOT_USERS:
         path = workspace / name
         for file in sorted(path.rglob("*")) if path.is_dir() else (path,):
-            if file.is_file() and not file.is_symlink() and snapshot.encode() in file.read_bytes():
+            if file.is_file() and not file.is_symlink() and any(ref in file.read_bytes() for ref in references):
                 yield file
 
 

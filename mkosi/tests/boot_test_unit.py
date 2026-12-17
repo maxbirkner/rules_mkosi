@@ -1,5 +1,7 @@
 import contextlib
+import ctypes
 import dataclasses
+import errno
 import io
 import json
 import os
@@ -7,6 +9,7 @@ import pathlib
 import shlex
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 from collections.abc import Callable, Iterable, Mapping
@@ -201,6 +204,28 @@ class BootLifecycleTest(unittest.TestCase):
 
     def test_launch_failure(self) -> None:
         self._run("QEMU_EXEC_FAILURE", process=OSError("missing qemu"))
+
+    def test_failure_before_qemu_executes_is_a_launch_failure(self) -> None:
+        self._run("QEMU_EXEC_FAILURE", process=subprocess.SubprocessError("Exception occurred in preexec_fn."))
+
+    def test_qemu_cannot_set_up_io_uring(self) -> None:
+        # QEMU's io_uring main loop can miss a guest's reset request; QEMU uses epoll when io_uring_setup fails.
+        script = (
+            "import ctypes, errno\n"
+            "libc = ctypes.CDLL(None, use_errno=True)\n"
+            "libc.syscall(425, 1, None)\n"
+            "print(errno.errorcode[ctypes.get_errno()])\n"
+        )
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.syscall(425, 1, None)
+        if ctypes.get_errno() == errno.ENOSYS:
+            self.skipTest("the kernel has no io_uring_setup")
+        with tempfile.TemporaryDirectory() as directory:
+            files = boot_test._BootFiles(pathlib.Path(directory), 4096)
+            with open(files.qemu_log, "wb") as output:
+                process = boot_test._start_qemu(files, subprocess.Popen, [sys.executable, "-I", "-c", script], output)
+                self.assertEqual(0, process.wait(timeout=60))
+            self.assertEqual("ENOSYS", files.qemu_log.read_text().strip())
 
     def test_qmp_initialization_failure(self) -> None:
         self._run(

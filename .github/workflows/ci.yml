@@ -83,14 +83,16 @@ jobs:
       SERVER_GROUPS: ${{ matrix.server-groups }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Put CI helpers on PATH
         run: echo "$GITHUB_WORKSPACE/ci/bin" >> "$GITHUB_PATH"
 
       - name: Set up Bazel
-        uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # v0.19.0
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # v0.19.2
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' && matrix.cache-save }}
@@ -327,7 +329,7 @@ jobs:
         if: >-
           always() &&
           steps.boot_evidence.outputs.has_evidence == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: boot-evidence-bazel-${{ matrix.bazel }}-${{ matrix.suite }}-${{ github.sha }}
           path: ${{ runner.temp }}/boot-evidence-${{ matrix.bazel }}-${{ matrix.suite }}
@@ -381,7 +383,7 @@ jobs:
           inputs.upload_artifacts &&
           matrix.bazel == env.DEFAULT_BAZEL_VERSION &&
           matrix.suite == 'root'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mkosi-manual-test-${{ github.sha }}
           path: ${{ runner.temp }}/mkosi-manual-test
@@ -522,14 +524,16 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Put CI helpers on PATH
         run: echo "$GITHUB_WORKSPACE/ci/bin" >> "$GITHUB_PATH"
 
       - name: Set up Bazel
-        uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # v0.19.0
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # v0.19.2
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' }}
@@ -554,11 +558,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Bazel
-        uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # v0.19.0
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # v0.19.2
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' }}
@@ -590,11 +596,13 @@ jobs:
       USE_BAZEL_VERSION: ${{ matrix.bazel }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Bazel
-        uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # v0.19.0
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # v0.19.2
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' }}
@@ -660,11 +668,13 @@ jobs:
       USE_BAZEL_VERSION: ${{ matrix.bazel }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Bazel
-        uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # v0.19.0
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # v0.19.2
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' }}
@@ -692,11 +702,13 @@ jobs:
       USE_BAZEL_VERSION: ${{ matrix.bazel }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Bazel
-        uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # v0.19.0
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # v0.19.2
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' }}
@@ -723,13 +735,13 @@ jobs:
       FUNCTION_SIZE_BASE_REF: ${{ github.event.pull_request.base.sha }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The function-size check needs the merge base with the pull request's base commit.
           fetch-depth: 0
 
       - name: Run prek
-        uses: j178/prek-action@4e14d07f9231acabce116ccfca13b13dd9755ece # v3.0.0
+        uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
         with:
           cache: true
           prek-version: "0.5.0"
@@ -739,14 +751,16 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Put CI helpers on PATH
         run: echo "$GITHUB_WORKSPACE/ci/bin" >> "$GITHUB_PATH"
 
       - name: Set up Bazel
-        uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # v0.19.0
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # v0.19.2
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' }}
@@ -765,14 +779,16 @@ jobs:
       SERVER_GROUPS: kept
     steps:
       - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Put CI helpers on PATH
         run: echo "$GITHUB_WORKSPACE/ci/bin" >> "$GITHUB_PATH"
 
       - name: Set up Bazel
-        uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # v0.19.0
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # v0.19.2
         with:
+          # ci/downloader.cfg adds a mirror for downloads that often fail.
+          bazelrc: common --downloader_config=${{ github.workspace }}/ci/downloader.cfg
           bazelisk-cache: true
           bazelisk-version: 1.28.0
           cache-save: ${{ github.event_name != 'pull_request' }}

@@ -51,6 +51,9 @@ class RefreshTest(unittest.TestCase):
             _write(self.workspace / spec, '"url": "%s"' % _snapshot_url(_OLD))
         _write(self.workspace / "README.md", "Snapshot=%s, epoch 1755129600\n" % _OLD)
         _write(self.workspace / "e2e/smoke/testdata/minimal.conf", "Snapshot=%s\n" % _OLD)
+        _write(self.workspace / "mkosi/tests/arm64/BUILD.bazel", "release_source_date_epoch = 1755129600,\n")
+        _write(self.workspace / "mkosi/tests/arm64/minimal-config/mkosi.conf", "Snapshot=%s\n" % _OLD)
+        _write(self.workspace / "mkosi/qemu_versions.bzl", '"%s/pool/main/e/edk2/ovmf.deb"\n' % _snapshot_url(_OLD))
         _write(self.workspace / "bazel-out/flat.tar", "archive")
         bazel = self.workspace / "bazel"
         _write(bazel, _FAKE_BAZEL)
@@ -92,6 +95,11 @@ class RefreshTest(unittest.TestCase):
             self.assertEqual('"url": "%s"' % _snapshot_url(_NEW), self._text(spec))
         self.assertEqual("Snapshot=%s, epoch 1789200491\n" % _NEW, self._text("README.md"))
         self.assertEqual("Snapshot=%s\n" % _NEW, self._text("e2e/smoke/testdata/minimal.conf"))
+        self.assertEqual("release_source_date_epoch = 1789200491,\n", self._text("mkosi/tests/arm64/BUILD.bazel"))
+        self.assertEqual("Snapshot=%s\n" % _NEW, self._text("mkosi/tests/arm64/minimal-config/mkosi.conf"))
+        self.assertEqual(
+            '"%s/pool/main/e/edk2/ovmf.deb"\n' % _snapshot_url(_NEW), self._text("mkosi/qemu_versions.bzl")
+        )
 
     def test_failed_lock_generation_leaves_provenance_unchanged(self) -> None:
         refresh_debian_tools.generate_lock.main.side_effect = None

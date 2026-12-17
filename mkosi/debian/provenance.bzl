@@ -4,23 +4,23 @@ DEBIAN_TOOLS_DISTRIBUTION = "debian"
 DEBIAN_TOOLS_RELEASE = "13"
 DEBIAN_TOOLS_CODENAME = "trixie"
 DEBIAN_TOOLS_ARCHITECTURE = "amd64"
-DEBIAN_TOOLS_SNAPSHOT = "20260912T080811Z"
-DEBIAN_TOOLS_SNAPSHOT_URL = "https://snapshot.debian.org/archive/debian/20260912T080811Z"
-DEBIAN_TOOLS_LOCK_SHA256 = "79dc5b18fcefba9a66a7fb58b89bd5fe8abce8356f42800ed355db9e2f66f2dd"
+DEBIAN_TOOLS_SNAPSHOT = "20261217T023426Z"
+DEBIAN_TOOLS_SNAPSHOT_URL = "https://snapshot.debian.org/archive/debian/20261217T023426Z"
+DEBIAN_TOOLS_LOCK_SHA256 = "fbfabd4265d39e7803530f220dcea67922a81a1d837b922ecce31dcae32582ce"
 
 # The built-in arm64 lock resolves the same package set for arm64 at the same snapshot. It provides
 # @mkosi_debian_snapshot_arm64.
-DEBIAN_TOOLS_ARM64_LOCK_SHA256 = "b61aa0d003f1b059faf6836df489f51020521848c9711e1423aa4fa5973f30c1"
-DEBIAN_TOOLS_ARCHIVE_SHA256 = "e062f768d137cb0bb2beacf4266c382ce8334aa9a28a7f537d0583f7ffbd9258"
-DEBIAN_TOOLS_PYTHON_VERSION = "3.14.10"
-DEBIAN_TOOLS_PYTHON_URL = "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.14.10%2B20261026-x86_64-unknown-linux-musl-lto%2Bstatic-full.tar.zst"
-DEBIAN_TOOLS_PYTHON_SHA256 = "58733bc01987f9a5b6e7436f71dc338b1d9e47ec4713e7a123050f42d9160cac"
+DEBIAN_TOOLS_ARM64_LOCK_SHA256 = "c330a2f75b76fd39d9918ebccdfb1aa19dd169e82e3e1485cccbe3cea6b3fa25"
+DEBIAN_TOOLS_ARCHIVE_SHA256 = "1f0a31c10fbb909e9cb131e76b3698e83e9d165bbed5a3278134cc12985d1448"
+DEBIAN_TOOLS_PYTHON_VERSION = "3.14.11"
+DEBIAN_TOOLS_PYTHON_URL = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-x86_64-unknown-linux-musl-lto%2Bstatic-full.tar.zst"
+DEBIAN_TOOLS_PYTHON_SHA256 = "4d9f68d1130e34ac0b1ce4b8214f96d71ad01de170d2211bdf0b109fd8926d80"
 
 # The arm64 Debian tools of Linux aarch64 execution platforms: the archive of the arm64 lock's packages, and the
 # static aarch64 build of the same Python release for their launcher.
-DEBIAN_TOOLS_ARM64_ARCHIVE_SHA256 = "87cbe41592a90576238cd5b2ab654c881c44432909acede82a342729c72825e0"
-DEBIAN_TOOLS_PYTHON_AARCH64_URL = "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.14.10%2B20261026-aarch64-unknown-linux-musl-lto%2Bstatic-full.tar.zst"
-DEBIAN_TOOLS_PYTHON_AARCH64_SHA256 = "5d296c88b994813ae65a8355727f028d79b1be14be69c606d520535978f10e4c"
+DEBIAN_TOOLS_ARM64_ARCHIVE_SHA256 = "4ff13f25e1d9c908aa987467c0768e7f490979c04193337d1d7443a508f59c41"
+DEBIAN_TOOLS_PYTHON_AARCH64_URL = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-aarch64-unknown-linux-musl-lto%2Bstatic-full.tar.zst"
+DEBIAN_TOOLS_PYTHON_AARCH64_SHA256 = "3fc9f988ef07d1c057eadda271dc8eb4b7a2d085b346ef4f27bc05174e23d3eb"
 
 # The package lock is authoritative for package versions, URLs, hashes, and
 # dependency edges.  These are the initial tracer-required command names.

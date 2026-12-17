@@ -8,6 +8,7 @@ import os
 os.environ["PATH"] = ""
 
 import contextlib
+import ctypes
 import dataclasses
 import errno
 import functools
@@ -391,6 +392,60 @@ def _qemu_environment(scratch: pathlib.Path) -> dict[str, str]:
     }
 
 
+# QEMU 10.2 and later wait for events in their main loop with io_uring where the kernel allows it, and that loop
+# sometimes misses a wakeup: a guest's reset request, such as the one after systemd-boot enrolls Secure Boot keys, then
+# stays unhandled until an unrelated event, such as a QMP command, wakes the loop. If io_uring_setup fails, QEMU falls
+# back to its epoll main loop. io_uring_setup has the same number on x86-64 and arm64, the supported execution
+# platforms.
+_IO_URING_SETUP = 425
+_PR_SET_NO_NEW_PRIVS = 38
+_PR_SET_SECCOMP = 22
+_SECCOMP_MODE_FILTER = 2
+_SECCOMP_RET_ALLOW = 0x7FFF0000
+_SECCOMP_RET_ERRNO = 0x00050000
+_BPF_LD_W_ABS = 0x20
+_BPF_JEQ_K = 0x15
+_BPF_RET_K = 0x06
+
+
+def _build_io_uring_filter() -> bytes:
+    """Returns a classic BPF seccomp program that fails io_uring_setup with ENOSYS and allows every other call."""
+    instructions = (
+        # Load seccomp_data.nr.
+        (_BPF_LD_W_ABS, 0, 0, 0),
+        (_BPF_JEQ_K, 0, 1, _IO_URING_SETUP),
+        (_BPF_RET_K, 0, 0, _SECCOMP_RET_ERRNO | errno.ENOSYS),
+        (_BPF_RET_K, 0, 0, _SECCOMP_RET_ALLOW),
+    )
+    return b"".join(struct.pack("=HBBI", *instruction) for instruction in instructions)
+
+
+class _SockFprog(ctypes.Structure):
+    _fields_ = (("len", ctypes.c_ushort), ("filter", ctypes.c_void_p))
+
+
+def _deny_io_uring() -> None:
+    """Makes io_uring_setup fail with ENOSYS in this process and the programs it executes, so that QEMU uses epoll.
+
+    Runs in the child process before it executes QEMU. A failure is written to standard error, which is the QEMU log,
+    and raised as OSError.
+    """
+    code = _build_io_uring_filter()
+    program = ctypes.create_string_buffer(code, len(code))
+    fprog = _SockFprog(len(code) // 8, ctypes.addressof(program))
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl.argtypes = (ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong)
+    libc.prctl.restype = ctypes.c_int
+    # An unprivileged process may install a seccomp filter only once it cannot gain privileges.
+    if (
+        libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+        or libc.prctl(_PR_SET_SECCOMP, _SECCOMP_MODE_FILTER, ctypes.addressof(fprog), 0, 0) != 0
+    ):
+        error = ctypes.get_errno()
+        os.write(2, "cannot deny io_uring to QEMU with a seccomp filter: {}\n".format(os.strerror(error)).encode())
+        raise OSError(error, os.strerror(error))
+
+
 def _has_clean_shutdown(serial_log: StrPath, markers: Iterable[str]) -> bool:
     serial = _read_log(serial_log)
     return all(marker.encode() in serial for marker in markers)
@@ -693,8 +748,9 @@ def _start_qemu(
             env=_qemu_environment(files.scratch),
             stdout=output,
             stderr=subprocess.STDOUT,
+            preexec_fn=_deny_io_uring,
         )
-    except OSError as error:
+    except (OSError, subprocess.SubprocessError) as error:
         files.fail("QEMU_EXEC_FAILURE", str(error))
 
 

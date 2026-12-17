@@ -8,3 +8,6 @@ test --test_output=errors
 import %workspace%/../../../.bazelrc.warnings
 # Retry repository downloads, such as Debian packages from snapshot.debian.org, like the other CI modules.
 import %workspace%/../../../.bazelrc.ci
+# Fall back to mirrors for downloads that often fail, such as the llvm module's musl sources; Bazel resolves
+# the relative path against the workspace and does not expand %workspace% in option values.
+common --downloader_config=../../../ci/downloader.cfg
