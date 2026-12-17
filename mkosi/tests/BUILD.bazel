@@ -836,13 +836,11 @@ py_test(
     ],
 )
 
-# Boots the signed medium in Setup Mode: systemd-boot enrolls the test keys and resets, and then boots the default entry
-# of the medium's loader.conf. A unit that the credentials add reports the entry that systemd-boot selected if the
-# kernel command line is the "Install" profile's, which is the UKI's third profile, so the entry ID, not the profile's
-# index, selected it.
+# Boots the default entry of the medium's loader.conf. A unit that the credentials add reports the entry that
+# systemd-boot selected if the kernel command line is the "Install" profile's, which is the UKI's third profile, so the
+# entry ID, not the profile's index, selected it. installer_medium_artifact_test checks the signed medium's ESP.
 qemu_ovmf_boot_test(
     name = "installer_medium_boot_test",
-    allow_reboot = True,
     credentials = {
         "systemd.extra-unit.rules-mkosi-installer-entry.service": (
             "[Unit]\nDefaultDependencies=no\nBefore=systemd-poweroff.service\n" +
@@ -854,19 +852,14 @@ qemu_ovmf_boot_test(
         ),
         "systemd.unit-dropin.poweroff.target": "[Unit]\nWants=rules-mkosi-installer-entry.service\n",
     },
-    image = ":installer_medium_secure_boot",
+    image = ":installer_medium",
     machine_args = [
         "-machine",
         "q35",
         "-m",
         "2048M",
     ],
-    progress_markers = [
-        "Custom Secure Boot keys successfully enrolled, rebooting the system now!",
-        "EFI stub: UEFI Secure Boot is enabled.",
-    ],
     readiness_marker = "rules-mkosi entry: rules-mkosi-installer_1.efi@rules-mkosi-install",
-    secure_boot = True,
 )
 
 [

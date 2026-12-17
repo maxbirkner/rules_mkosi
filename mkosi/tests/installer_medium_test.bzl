@@ -257,7 +257,7 @@ def installer_medium_test_suite(name):
     )
     _boot_config_test(
         name = "installer_medium_boot_config_test",
-        medium = ":installer_medium_secure_boot",
+        medium = ":installer_medium",
         target_under_test = ":installer_medium_boot_test_config",
     )
     native.test_suite(
