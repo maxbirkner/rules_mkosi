@@ -20,6 +20,8 @@ Use this workflow when implementing public Starlark behavior.
    Starlark would duplicate or constrain mkosi's API without adding safety.
 6. Add analysis tests under `mkosi/tests` for providers, outputs, actions,
    arguments, failure modes, and toolchain selection.
+   A fixture built with `mkosi_config_tree(src = <directory>)` gives analysis only the directory, so a test cannot assert that an individual configuration file is staged.
+   Build such fixtures with `mkosi_config_tree(srcs = native.glob([...]), strip_prefix = ...)`, as `mkosi/tests/uki_profiles_test.bzl` does.
 7. Add an executed artifact test for observable output behavior.
 8. Update `e2e/smoke` so an independent Bazelmod consumer exercises the public
    API and toolchain registration.
