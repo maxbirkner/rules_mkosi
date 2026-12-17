@@ -1,5 +1,6 @@
 """Offline Authenticode Secure Boot rules."""
 
+load("//mkosi/private:installer_addon.bzl", "InstallerAddonInfo")
 load("//mkosi/private:mkosi_action.bzl", "mkosi_execution_requirements")
 load("//mkosi/private:mkosi_image.bzl", "MkosiImageInfo")
 load("//mkosi/private:python_action.bzl", "MKOSI_TOOLCHAIN_TYPE", "run_python")
@@ -43,7 +44,10 @@ _EPHEMERAL_CERTIFICATE = _EphemeralFixtureMarkerInfo()
 # Only secure_boot_signed_image returns this provider. Its MkosiImageInfo is that of the image it signs, so rules that
 # ship a disk image use the marker to tell the signed variant, whose signing material the rule already checked against
 # the image's declarations, from the unsigned image.
-SecureBootSignedImageMarkerInfo = provider(doc = "Marks the MkosiImageInfo of a secure_boot_signed_image.", fields = [])
+SecureBootSignedImageMarkerInfo = provider(
+    doc = "Marks the MkosiImageInfo of a secure_boot_signed_image.",
+    fields = {"uki_certificate_source": "certificate_source of the signed UKI's SecureBootSignedBinaryInfo."},
+)
 
 SecureBootEphemeralTestFixtureInfo = provider(
     doc = "Public outputs from one action-private ephemeral signing operation.",
@@ -154,9 +158,18 @@ def _signed_candidates(target):
         fail("signed_binary must provide one File or SecureBootEphemeralTestFixtureInfo")
     return files
 
-def _request_impl(ctx):
+def _requested_binary(ctx):
+    """Returns the unsigned binary that the request names and its ESP path: an installer_addon or an image's binary."""
+    if InstallerAddonInfo in ctx.attr.image:
+        addon = ctx.attr.image[InstallerAddonInfo]
+        if ctx.attr.esp_path:
+            fail("esp_path must be empty for an installer_addon, which is always signed for %s" % addon.esp_path)
+        return addon.unsigned_binary, addon.esp_path
     image = ctx.attr.image[MkosiImageInfo]
-    unsigned = _unsigned_binary(ctx, image, ctx.attr.esp_path, ctx.label.name + ".unsigned.efi")
+    return _unsigned_binary(ctx, image, ctx.attr.esp_path, ctx.label.name + ".unsigned.efi"), ctx.attr.esp_path
+
+def _request_impl(ctx):
+    unsigned, esp_path = _requested_binary(ctx)
     certificate = _certificate_file(ctx.attr.certificate)
     normalized_certificate = ctx.actions.declare_file(ctx.label.name + ".certificate.der")
     request = ctx.actions.declare_file(ctx.label.name + ".secure-boot-request.json")
@@ -166,7 +179,7 @@ def _request_impl(ctx):
     args.add("request")
     args.add("--openssl", ctx.executable._debian_tools.path)
     args.add("--unsigned", unsigned.path)
-    args.add("--esp-path", ctx.attr.esp_path)
+    args.add("--esp-path", esp_path)
     args.add("--certificate", certificate.path)
     args.add("--certificate-output", normalized_certificate.path)
     args.add("--algorithm", ctx.attr.signature_algorithm)
@@ -178,7 +191,7 @@ def _request_impl(ctx):
         SecureBootSigningRequestInfo(
             certificate = normalized_certificate,
             certificate_source = _EPHEMERAL_CERTIFICATE if _EphemeralFixtureMarkerInfo in ctx.attr.certificate else certificate,
-            esp_path = ctx.attr.esp_path,
+            esp_path = esp_path,
             format_version = "mkosi-secure-boot-signing-request-v3",
             request = request,
             request_digest = request_digest,
@@ -227,8 +240,9 @@ reads the binary from.""",
         ),
         "image": attr.label(
             mandatory = True,
-            providers = [MkosiImageInfo],
-            doc = "UEFI release mkosi_image with an unsigned UKI.",
+            providers = [[MkosiImageInfo], [InstallerAddonInfo]],
+            doc = """UEFI release mkosi_image with an unsigned UKI, or an installer_addon, whose request has the ESP path
+of the addon on an installation medium and needs an empty esp_path.""",
         ),
         "signature_algorithm": attr.string(
             default = "authenticode-sha256",
@@ -381,6 +395,9 @@ def _fixture_binaries(ctx):
     """Returns the unsigned UKIs and ESP files of the fixture's images, extracting the ESP files."""
     unsigned = []
     for index, target in enumerate(ctx.attr.images):
+        if InstallerAddonInfo in target:
+            unsigned.append(target[InstallerAddonInfo].unsigned_binary)
+            continue
         image = target[MkosiImageInfo]
         unsigned.append(_unsigned_binary(ctx, image, "", None))
         for path_index, esp_path in enumerate(ctx.attr.esp_paths):
@@ -443,8 +460,9 @@ secure_boot_ephemeral_test_fixture = rule(
         ),
         "images": attr.label_list(
             mandatory = True,
-            providers = [MkosiImageInfo],
-            doc = "UEFI release images whose unsigned UKIs, and esp_paths, the fixture signs.",
+            providers = [[MkosiImageInfo], [InstallerAddonInfo]],
+            doc = """UEFI release images whose unsigned UKIs, and esp_paths, the fixture signs, and installer_addon
+targets, whose addons it signs.""",
         ),
     }, **_TOOL_ATTRS),
     doc = """For tests: signs the UKIs and ESP binaries of images with a throwaway db key and outputs its certificate
@@ -600,6 +618,13 @@ def _image_version_inputs(image):
         return image[OutputGroupInfo].image_version_inputs
     return depset()
 
+def _find_uki_certificate_source(binaries):
+    """Returns the certificate_source of the signed UKI among binaries, or None if they lack it."""
+    for binary in binaries:
+        if not binary.esp_path:
+            return getattr(binary, "certificate_source", None)
+    return None
+
 def _signed_image_impl(ctx):
     image = ctx.attr.image[MkosiImageInfo]
     if image.partition_metadata == None or image.firmware != "uefi":
@@ -629,7 +654,7 @@ def _signed_image_impl(ctx):
     return [
         DefaultInfo(files = depset(outputs)),
         MkosiImageInfo(image = outputs[0], raw_image = outputs[0], **fields),
-        SecureBootSignedImageMarkerInfo(),
+        SecureBootSignedImageMarkerInfo(uki_certificate_source = _find_uki_certificate_source(signed)),
         OutputGroupInfo(
             image_version = depset([file for file in (fields["image_version_file"], fields["input_digest"]) if file]),
             image_version_inputs = _image_version_inputs(ctx.attr.image),

@@ -134,16 +134,10 @@ def _list_missing_directories(tree: StrPath, changes: Iterable[str]) -> list[str
     return sorted((directory for directory in needed if directory.lower() not in existing), key=len)
 
 
-def _write_commands(
-    tool: StrPath, esp_image: StrPath, tree: StrPath, staged: Mapping[str, Path], renames: Mapping[str, str]
-) -> list[str]:
-    """Returns the mtools lines that rename files of esp_image and copy the staged files, {ESP path: file}, into it."""
+def _write_commands(tool: StrPath, esp_image: StrPath, tree: StrPath, staged: Mapping[str, Path]) -> list[str]:
+    """Returns the mtools lines that copy the staged files, {ESP path: file}, into esp_image."""
     image = shlex.quote(launcher_tool.namespace_path(tool, esp_image))
     lines = [
-        "/usr/bin/mmove -i {} {} {}".format(image, shlex.quote("::/" + source), shlex.quote("::/" + destination))
-        for source, destination in sorted(renames.items())
-    ]
-    lines += [
         "/usr/bin/mmd -i {} {}".format(image, shlex.quote("::/" + directory))
         for directory in _list_missing_directories(tree, staged)
     ]
@@ -162,16 +156,13 @@ def write_files(
     esp_image: StrPath,
     tree: StrPath,
     changes: Mapping[str, Path],
-    renames: Mapping[str, str] | None = None,
 ) -> None:
-    """Renames files of the FAT file system esp_image, whose files tree holds, and copies changes into it.
+    """Copies the changes, {ESP path: source file}, into the FAT file system esp_image whose files tree holds.
 
-    renames maps existing ESP paths to new ones in the same directory; changes maps ESP paths to source files. Every
-    copy gets the newest timestamp of the files in tree, so the result is deterministic for the same inputs.
-    Raises ValueError unless every renamed and changed ESP file then holds the expected bytes.
+    Every copy gets the newest timestamp of the files in tree, so the result is deterministic for the same inputs.
+    Raises ValueError unless every changed ESP file then holds its source's bytes.
     """
     scratch = Path(scratch)
-    renames = renames or {}
     timestamps = [int((Path(tree) / path).stat().st_mtime) for path in tree_files(tree)]
     epoch = max(timestamps, default=_FAT_EPOCH)
     stage = scratch / "stage"
@@ -182,14 +173,10 @@ def write_files(
         shutil.copyfile(source, staged[esp_path])
         os.utime(staged[esp_path], (epoch, epoch))
     verify = scratch / "verify"
-    lines = [*_write_commands(tool, esp_image, tree, staged, renames), copy_tree_command(tool, esp_image, verify)]
+    lines = [*_write_commands(tool, esp_image, tree, staged), copy_tree_command(tool, esp_image, verify)]
     run_script(tool, scratch, lines, {"SOURCE_DATE_EPOCH": str(epoch), "TZ": "UTC"})
     files = tree_files(verify)
-    expected = {destination: Path(tree) / source for source, destination in renames.items()} | dict(changes)
-    for esp_path, file in expected.items():
+    for esp_path, file in changes.items():
         found = find_path(files, esp_path)
         if found is None or (verify / found).read_bytes() != Path(file).read_bytes():
             raise ValueError("the rewritten ESP does not hold {}".format(esp_path))
-    for renamed in renames:
-        if find_path(files, renamed) is not None:
-            raise ValueError("the rewritten ESP still holds {}".format(renamed))

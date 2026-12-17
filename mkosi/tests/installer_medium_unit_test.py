@@ -1,17 +1,15 @@
-"""Tests of the installation medium's GPT, boot entry pattern and checks of the release, on synthetic inputs."""
+"""Tests of the installation medium's GPT and ESP changes and of the install addon check, on synthetic inputs."""
 
 import argparse
-import fnmatch
-import hashlib
-import json
 import os
 import pathlib
 import struct
 import tempfile
 import unittest
 
-from mkosi.private import gpt_partitions, installer_medium, partition_metadata
+from mkosi.private import gpt_partitions, installer_addon, installer_medium, partition_metadata
 from mkosi.tests import partition_metadata_test as synthetic
+from mkosi.tests import pe_fixture
 
 _MIB_SECTORS = partition_metadata.ALIGNMENT // synthetic.SECTOR
 # A 2 MiB ESP and a root up to the end of the usable range, so that the medium grows.
@@ -85,74 +83,47 @@ class AppendPristineEspTest(unittest.TestCase):
         self.assertEqual(self.medium.read_bytes(), again.read_bytes())
 
 
-class BootEntryPatternTest(unittest.TestCase):
-    def test_strips_the_boot_counter(self) -> None:
-        for name in ("os_1+3.efi", "os_1+2-1.efi", "os_1+0-3.efi", "os_1.efi"):
-            self.assertEqual("os_1.efi", installer_medium.strip_boot_counter(name), name)
-        self.assertEqual("os_1+git.efi", installer_medium.strip_boot_counter("os_1+git.efi"))
-
-    def test_matches_only_the_install_profile(self) -> None:
-        pattern = installer_medium.build_boot_entry_pattern("os_1.efi", "rules-mkosi-install")
-        self.assertEqual("os_1.efi@rules-mkosi-install", pattern)
-        # systemd-boot names entries "<file name>@<profile ID>" and globs like fnmatch for these characters.
-        self.assertTrue(fnmatch.fnmatchcase("os_1.efi@rules-mkosi-install", pattern))
-        for entry_id in ("os_1.efi", "os_1.efi@rules-mkosi-install-erase", "os_1.efi@2"):
-            self.assertFalse(fnmatch.fnmatchcase(entry_id, pattern), entry_id)
-
-    def test_escapes_pattern_syntax(self) -> None:
-        self.assertEqual(r"a\[1]\*\?.efi@id", installer_medium.build_boot_entry_pattern("a[1]*?.efi", "id"))
+def _build_addon(*sections: tuple[str, bytes]) -> bytes:
+    return pe_fixture.build_pe([(".sbat", b"sbat,1\n"), *sections])
 
 
-class InstallProfileTest(unittest.TestCase):
-    def test_accepts_a_release_with_an_install_profile(self) -> None:
-        installer_medium.check_install_profile(
-            {"profiles": [{"index": 0, "id": "main"}, {"index": 1, "id": "rules-mkosi-install"}]}
-        )
-
-    def test_rejects_a_release_without_one(self) -> None:
-        for profiles in (None, [{"index": 0, "id": "main"}], [{"index": 0, "id": "rules-mkosi-install"}]):
-            with self.assertRaises(installer_medium.InstallerProfileMissingError):
-                installer_medium.check_install_profile({"profiles": profiles})
-
-    def test_reports_the_missing_profile(self) -> None:
-        def fail(_: argparse.Namespace) -> None:
-            installer_medium.check_install_profile({"profiles": [{"index": 0, "id": "main"}]})
-
-        with self.assertRaisesRegex(SystemExit, r"^INSTALLER_PROFILE_MISSING: .*profiles are \[main\]"):
-            installer_medium.report_errors(fail, argparse.Namespace())
-
-
-class FindUkiTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.directory = tempfile.TemporaryDirectory()
-        self.tree = pathlib.Path(self.directory.name)
-        (self.tree / "EFI/Linux").mkdir(parents=True)
-        (self.tree / "EFI/BOOT").mkdir(parents=True)
-        (self.tree / "EFI/BOOT/BOOTX64.EFI").write_bytes(b"boot loader")
-
-    def tearDown(self) -> None:
-        self.directory.cleanup()
-
-    def test_finds_the_unsigned_uki_by_its_digest(self) -> None:
-        (self.tree / "EFI/Linux/os_1+3.efi").write_bytes(b"uki")
-        (self.tree / "EFI/Linux/other.efi").write_bytes(b"other")
+class AddonTest(unittest.TestCase):
+    def test_reads_the_command_line_of_an_install_addon(self) -> None:
+        addon = _build_addon((".cmdline", b"rules_mkosi.install=require systemd.volatile=overlay\0"))
         self.assertEqual(
-            "EFI/Linux/os_1+3.efi", installer_medium.find_uki(self.tree, hashlib.sha256(b"uki").hexdigest())
+            "rules_mkosi.install=require systemd.volatile=overlay", installer_addon.read_addon_cmdline(addon)
         )
 
-    def test_finds_the_signed_uki_through_the_esp_manifest(self) -> None:
-        (self.tree / "EFI/Linux/os_1+3.efi").write_bytes(b"signed")
-        (self.tree / "loader").mkdir()
-        replaced = {
-            "unsigned_sha256": hashlib.sha256(b"uki").hexdigest(),
-            "signed_sha256": hashlib.sha256(b"signed").hexdigest(),
-        }
-        (self.tree / "loader/rules_mkosi-secure-boot.json").write_text(json.dumps({"replaced": [replaced]}))
-        self.assertEqual("EFI/Linux/os_1+3.efi", installer_medium.find_uki(self.tree, replaced["unsigned_sha256"]))
+    def test_rejects_binaries_that_are_not_install_addons(self) -> None:
+        for name, data in (
+            ("UKI", _build_addon((".linux", b"kernel"), (".cmdline", b"rules_mkosi.install=require"))),
+            ("no .cmdline", _build_addon()),
+            ("two .cmdline", _build_addon((".cmdline", b"rules_mkosi.install=require"), (".cmdline", b"quiet"))),
+            ("other command line", _build_addon((".cmdline", b"rules_mkosi.installer=require quiet"))),
+            ("not PE", b"MZ" + bytes(62)),
+        ):
+            with self.subTest(name), self.assertRaises(ValueError):
+                installer_addon.read_addon_cmdline(data)
 
-    def test_rejects_an_esp_without_the_uki(self) -> None:
-        with self.assertRaisesRegex(ValueError, "found none"):
-            installer_medium.find_uki(self.tree, hashlib.sha256(b"boot loader").hexdigest())
+    def test_places_the_selector_and_the_addon_on_the_esp(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "tree/loader").mkdir(parents=True)
+            addon, selector = root / "addon.efi", root / "installer.conf"
+            addon.write_bytes(_build_addon((".cmdline", b"rules_mkosi.install=force")))
+            selector.write_text("TargetDevpath=/devices/*\n")
+            changes = installer_medium.collect_esp_changes(root / "tree", selector, addon, "loader/addons/a.addon.efi")
+            self.assertEqual({"rules-mkosi/installer.conf": selector, "loader/addons/a.addon.efi": addon}, changes)
+            addon.write_bytes(_build_addon((".cmdline", b"quiet")))
+            with self.assertRaisesRegex(ValueError, "does not set rules_mkosi.install="):
+                installer_medium.collect_esp_changes(root / "tree", selector, addon, "loader/addons/a.addon.efi")
+
+    def test_reports_an_invalid_medium(self) -> None:
+        def fail(_: argparse.Namespace) -> None:
+            raise ValueError("the addon is not a PE/COFF binary")
+
+        with self.assertRaisesRegex(SystemExit, r"^INSTALLER_MEDIUM_INVALID: the addon is not a PE/COFF binary"):
+            installer_medium.report_errors(fail, argparse.Namespace())
 
 
 if __name__ == "__main__":

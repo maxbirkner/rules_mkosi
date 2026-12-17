@@ -5,6 +5,7 @@ load(
     "@rules_mkosi//mkosi:defs.bzl",
     "DebianSnapshotInfo",
     "DebianToolsInfo",
+    "InstallerAddonInfo",
     "InstallerMediumInfo",
     "MkosiBaseInfo",
     "MkosiConfigTreeInfo",
@@ -325,6 +326,8 @@ def _installer_medium_public_api_test_impl(ctx):
     asserts.equals(env, "mkosi-installer-medium-v1", info.format_version)
     asserts.equals(env, image.architecture, info.architecture)
     asserts.equals(env, image.partition_metadata, info.image.partition_metadata)
+    asserts.equals(env, ctx.attr.addon[InstallerAddonInfo].unsigned_binary, info.addon)
+    asserts.false(env, ctx.attr.addon[InstallerAddonInfo].erase_target)
     asserts.equals(env, [info.raw_image], target[OutputGroupInfo].raw_image.to_list())
     asserts.equals(
         env,
@@ -335,7 +338,10 @@ def _installer_medium_public_api_test_impl(ctx):
 
 installer_medium_public_api_test = analysistest.make(
     _installer_medium_public_api_test_impl,
-    attrs = {"image": attr.label(mandatory = True, providers = [MkosiImageInfo])},
+    attrs = {
+        "addon": attr.label(mandatory = True, providers = [InstallerAddonInfo]),
+        "image": attr.label(mandatory = True, providers = [MkosiImageInfo]),
+    },
 )
 
 def _installer_medium_partition_metadata_file_impl(ctx):

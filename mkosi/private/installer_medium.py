@@ -1,27 +1,20 @@
 #!/usr/bin/python3
-"""Writes an installation medium: a copy of a release disk image that boots the release's "Install" UKI profile.
+"""Writes an installation medium: a copy of a release disk image whose ESP boots the release in install mode.
 
 The image is copied sparsely, and three things change:
 
 - A partition labelled rules-mkosi-pristine-esp is appended after the last partition, with a block copy of the ESP as
   built, and the backup GPT moves to the new end of the disk.
 - rules-mkosi/installer.conf, the target disk selector, is written into the ESP with the pinned mtools.
-- loader/loader.conf gets a `default` that matches the boot entry of the "Install" profile of the release's UKI, whose
-  boot counter, if any, is removed from its file name on the medium.
+- The install-mode addon is written into the ESP, where systemd-stub appends its command line to that of the UKI.
 
 Every other byte of the image stays as built, so the result is deterministic for the same inputs.
-
-systemd-boot 257.0 to 257.9 and 258.0 name the entry of a UKI profile "<file name>@<profile ID>", with the boot
-counter in the file name, 257.10 to 257.13 and 258.1 drop the counter and with it the profile suffix, so that every
-profile of a boot-counted UKI has the same entry ID, and 259 names it "<file name without counter>@<profile ID>". Only
-the entry of a UKI without a boot counter has the same ID "<file name>@<profile ID>" in all of them.
 """
 
 import argparse
 import hashlib
 import json
 import os
-import re
 import runpy
 import shutil
 import struct
@@ -34,114 +27,32 @@ from typing import TYPE_CHECKING, Any
 
 _load_sibling = runpy.run_path(str(Path(__file__).with_name("sibling_loader.py")))["load_sibling"]
 if TYPE_CHECKING:
-    from mkosi.private import esp_files, partition_metadata
+    from mkosi.private import esp_files, installer_addon, partition_metadata
     from mkosi.private import gpt_partitions as gpt
 else:
     esp_files = _load_sibling(__file__, "esp_files")
     gpt = _load_sibling(__file__, "gpt_partitions")
+    installer_addon = _load_sibling(__file__, "installer_addon")
     partition_metadata = _load_sibling(__file__, "partition_metadata")
 
-INSTALL_PROFILE_ID = "rules-mkosi-install"
 INSTALLER_CONF = "rules-mkosi/installer.conf"
 # GPT attribute bit 1 asks the firmware not to produce a block I/O protocol for the partition, so it never mounts the
 # copy's FAT or boots from it; edk2 skips such partitions. Bit 63 is the Discoverable Partitions "no-auto" flag.
 PRISTINE_ESP_ATTRIBUTES = (1 << 1) | (1 << 63)
-_ESP_MANIFEST = "loader/rules_mkosi-secure-boot.json"
-_UKI_DIRECTORY = "efi/linux/"
-# The "+LEFT" or "+LEFT-DONE" boot counter that systemd-boot parses at the end of a UKI's file name.
-_BOOT_COUNTER = re.compile(r"\+[0-9]+(?:-[0-9]+)?$")
-# The characters that systemd-boot's efi_fnmatch() treats as pattern syntax.
-_PATTERN_SYNTAX = re.compile(r"([\\*?\[])")
 _CHUNK = 1 << 20
 
 
-class InstallerProfileMissingError(ValueError):
-    """The release's UKI has no "Install" profile for the medium to boot."""
+def collect_esp_changes(tree: Path, installer_config: Path, addon: Path, addon_esp_path: str) -> dict[str, Path]:
+    """Returns the new ESP files, {ESP path: source file}: the selector and the install-mode addon.
 
-
-def check_install_profile(uki_metadata: Mapping[str, Any]) -> None:
-    """Raises InstallerProfileMissingError unless the UKI metadata lists a profile with the ID INSTALL_PROFILE_ID.
-
-    The profile must not be the UKI's default profile 0, whose boot entry has no profile suffix.
+    Raises ValueError if addon is not an install-mode addon.
     """
-    profiles = uki_metadata.get("profiles") or []
-    if not any(profile.get("id") == INSTALL_PROFILE_ID and profile.get("index", 0) > 0 for profile in profiles):
-        raise InstallerProfileMissingError(
-            "the release's UKI has no profile with ID={} after its default profile; its profiles are [{}]".format(
-                INSTALL_PROFILE_ID, ", ".join(str(profile.get("id")) for profile in profiles)
-            )
-        )
-
-
-def strip_boot_counter(uki_name: str) -> str:
-    """Returns the file name uki_name, such as "os_1+3.efi", without the boot counter that systemd-boot parses."""
-    stem, suffix = uki_name[: -len(".efi")], uki_name[-len(".efi") :]
-    counter = _BOOT_COUNTER.search(stem)
-    return stem[: counter.start()] + suffix if counter else uki_name
-
-
-def build_boot_entry_pattern(uki_name: str, profile_id: str) -> str:
-    """Returns the loader.conf `default` pattern of the boot entry of profile_id of the UKI EFI/Linux/<uki_name>.
-
-    uki_name must have no boot counter, so that every systemd-boot since 257 names the entry
-    "<uki_name>@<profile_id>". systemd-boot matches the pattern with efi_fnmatch(), so its pattern syntax is escaped.
-    """
-    return "{}@{}".format(_PATTERN_SYNTAX.sub(r"\\\1", uki_name), profile_id)
-
-
-def _compute_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as file:
-        while chunk := file.read(_CHUNK):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def find_uki(tree: Path, uki_sha256: str) -> str:
-    """Returns the ESP path below EFI/Linux of the UKI with the digest uki_sha256 or of its signed replacement.
-
-    A secure_boot_signed_image records the digest of the signed UKI that replaced the unsigned one in its ESP manifest.
-    """
+    installer_addon.read_addon_cmdline(addon.read_bytes())
     files = esp_files.tree_files(tree)
-    digests = {uki_sha256}
-    manifest = esp_files.find_path(files, _ESP_MANIFEST)
-    if manifest:
-        replaced = json.loads((tree / manifest).read_text(encoding="utf-8")).get("replaced", [])
-        digests.update(entry["signed_sha256"] for entry in replaced if entry["unsigned_sha256"] == uki_sha256)
-    found = [
-        path
-        for path in files
-        if path.lower().startswith(_UKI_DIRECTORY)
-        and path.lower().endswith(".efi")
-        and "/" not in path[len(_UKI_DIRECTORY) :]
-        and _compute_sha256(tree / path) in digests
-    ]
-    if len(found) != 1:
-        raise ValueError("the ESP must hold the release's UKI once in EFI/Linux, found {}".format(found or "none"))
-    return found[0]
-
-
-def _collect_esp_changes(
-    scratch: Path, tree: Path, uki_metadata: Mapping[str, Any], installer_config: Path
-) -> tuple[dict[str, Path], dict[str, str]]:
-    """Returns the new ESP files, {ESP path: source file}, and the renamed ones, {ESP path: new ESP path}.
-
-    The new files are the selector and loader.conf with the default entry; the UKI loses its boot counter.
-    """
-    files = esp_files.tree_files(tree)
-    uki = find_uki(tree, uki_metadata["sha256"])
-    uncounted = str(Path(uki).with_name(strip_boot_counter(Path(uki).name)))
-    if uncounted != uki and esp_files.find_path(files, uncounted):
-        raise ValueError("the ESP holds both {} and {}".format(uki, uncounted))
-    pattern = build_boot_entry_pattern(Path(uncounted).name, INSTALL_PROFILE_ID)
-    loader_conf_path, content = esp_files.set_loader_option(tree, "default", pattern)
-    loader_conf = scratch / "loader.conf"
-    loader_conf.write_text(content, encoding="utf-8")
-    changes = {
-        loader_conf_path: loader_conf,
+    return {
         esp_files.find_path(files, INSTALLER_CONF) or INSTALLER_CONF: installer_config,
+        esp_files.find_path(files, addon_esp_path) or addon_esp_path: addon,
     }
-    return changes, {uki: uncounted} if uncounted != uki else {}
 
 
 def _build_pristine_entry(primary: "partition_metadata.GptHeader", esp_number: int, first: int, last: int) -> bytes:
@@ -269,8 +180,6 @@ def project_medium(output: Path, image: Path, metadata: Mapping[str, Any]) -> di
 
 def write_medium(args: argparse.Namespace) -> None:
     """Writes the medium and its partition metadata from the release image of args."""
-    uki_metadata = json.loads(Path(args.uki_metadata).read_text(encoding="utf-8"))
-    check_install_profile(uki_metadata)
     scratch = Path(args.scratch)
     shutil.rmtree(scratch, ignore_errors=True)
     scratch.mkdir(mode=0o700, parents=True)
@@ -282,8 +191,8 @@ def write_medium(args: argparse.Namespace) -> None:
         esp_files.run_script(
             args.tools, scratch, [esp_files.copy_tree_command(args.tools, esp_image, tree)], {"TZ": "UTC"}
         )
-        changes, renames = _collect_esp_changes(scratch, tree, uki_metadata, Path(args.installer_config))
-        esp_files.write_files(args.tools, scratch, esp_image, tree, changes, renames)
+        changes = collect_esp_changes(tree, Path(args.installer_config), Path(args.addon), args.addon_esp_path)
+        esp_files.write_files(args.tools, scratch, esp_image, tree, changes)
         append_pristine_esp(Path(args.image), output)
         esp_files.copy_range(esp_image, output, 0, esp_image.stat().st_size, offset, sparse=False)
         metadata = json.loads(Path(args.partition_metadata).read_text(encoding="utf-8"))
@@ -294,15 +203,9 @@ def write_medium(args: argparse.Namespace) -> None:
 
 
 def report_errors(function: Callable[[argparse.Namespace], None], args: argparse.Namespace) -> None:
-    """Calls function(args) and turns a missing "Install" profile or another invalid input into a classified exit."""
+    """Calls function(args) and turns an invalid input or a failed tool into an INSTALLER_MEDIUM_INVALID exit."""
     try:
         function(args)
-    except InstallerProfileMissingError as error:
-        raise SystemExit(
-            "INSTALLER_PROFILE_MISSING: {}; add a UKI profile with ID={} to the release".format(
-                error, INSTALL_PROFILE_ID
-            )
-        ) from error
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError, json.JSONDecodeError) as error:
         detail = getattr(error, "stderr", None)
         if isinstance(detail, bytes):
@@ -316,8 +219,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         "tools",
         "image",
         "partition-metadata",
-        "uki-metadata",
         "installer-config",
+        "addon",
+        "addon-esp-path",
         "scratch",
         "output",
         "output-partition-metadata",

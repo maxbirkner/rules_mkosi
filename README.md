@@ -150,7 +150,7 @@ The [API reference](docs/api/defs.md), generated with Stardoc, documents every a
 | `secure_boot_signing_request`, `secure_boot_import_response` | Offline signing of UKIs and ESP boot binaries such as systemd-boot; see [Secure Boot](docs/secure-boot.md). |
 | `secure_boot_signing_manifest` | Lists signing requests for an external signer such as the reference `@rules_mkosi//mkosi:secure_boot_signer`; see [signing in CI](docs/secure-boot.md#signing-in-ci). |
 | `secure_boot_signed_image` | Disk image with signed boot binaries and Secure Boot key auto-enrollment; see [Secure Boot](docs/secure-boot.md#signed-disk-images-and-key-auto-enrollment). |
-| `installer_medium` | Installation medium for a USB drive, derived from a release image; see [installation media](#installation-media). Returns `InstallerMediumInfo`. |
+| `installer_addon`, `installer_medium` | Install-mode addon and installation medium for a USB drive, derived from a release image; see [installation media](#installation-media). Return `InstallerAddonInfo` and `InstallerMediumInfo`. |
 | `managed_python_test` | Runs a Python test on rules_mkosi's managed interpreter with an empty `PATH`. |
 | `MkosiToolchainInfo`, `MkosiQemuToolchainInfo`, `DebianToolsInfo`, `DebianSnapshotInfo` | Toolchain and snapshot providers for advanced integrations. |
 
@@ -311,20 +311,25 @@ The [UKI metadata](#providers) lists the UKI's base sections under `sections` an
 
 ### Installation media
 
-`installer_medium` turns a UEFI release image with a UKI and dm-verity, or a `secure_boot_signed_image` of it, into a disk image for a USB drive that boots the release's "Install" UKI profile, the one with `ID=rules-mkosi-install`, by default:
+`installer_medium` turns an amd64 UEFI release image with a UKI and dm-verity, or a `secure_boot_signed_image` of it, into a disk image for a USB drive that boots the release in install mode:
 
 ```starlark
+installer_addon(name = "install")  # erase_target = True for a medium that may erase the target disk.
+
 installer_medium(
     name = "os_installer",
+    addon = ":install",  # For a secure_boot_signed_image, the secure_boot_import_response that signed the addon.
     image = ":os",  # Or a secure_boot_signed_image of it.
     target_devpaths = ["/devices/pci0000:00/0000:00:06.0/*"],
 )
 ```
 
-The medium is the image with a partition labelled `rules-mkosi-pristine-esp` appended, which holds a block copy of the ESP as built, `rules-mkosi/installer.conf` on the ESP with one `TargetDevpath=` line per glob over udev's `DEVPATH` in `target_devpaths`, and a `default` in `loader/loader.conf` that matches the "Install" profile's boot entry; the medium's UKI has no boot counter in its file name, because Debian 13's systemd-boot gives every profile of a boot-counted UKI the same entry ID.
-The build fails with `INSTALLER_PROFILE_MISSING` if the release's UKI has no such profile, and analysis fails for an image that declares signing material unless it is the `secure_boot_signed_image` that signs it as declared, as for [`sysupdate_payload`](docs/sysupdate-ab.md#versions-derived-from-the-inputs).
+`installer_addon` builds a systemd-stub addon, with ukify from the pinned Debian tools, whose command line starts with `rules_mkosi.install=require`, or `rules_mkosi.install=force` with `erase_target`.
+The medium is the image with a partition labelled `rules-mkosi-pristine-esp` appended, which holds a block copy of the ESP as built, `rules-mkosi/installer.conf` on the ESP with one `TargetDevpath=` line per glob over udev's `DEVPATH` in `target_devpaths`, and the addon at `loader/addons/rules-mkosi-install.addon.efi` on the ESP, which systemd-stub applies to every UKI that the medium boots.
+The pristine ESP, which the installer copies to the target, has no addon, so the installed release boots normally.
+Sign the addon for a Secure Boot medium with `secure_boot_signing_request(image = ":install")` and `secure_boot_import_response`, with the certificate of the image's UKI; analysis fails for an unsigned addon on a signed image, a signed one on an unsigned image, another certificate, and an image that declares signing material unless it is the `secure_boot_signed_image` that signs it as declared, as for [`sysupdate_payload`](docs/sysupdate-ab.md#versions-derived-from-the-inputs).
 Its `raw_image` output group holds only the disk image, and `qemu_ovmf_boot_test` boots it like an image.
-[Self-installing images](docs/design/0006-self-installing-images.md) describes the installer that the profile runs.
+[Self-installing images](docs/design/0006-self-installing-images.md) describes the installer that install mode runs.
 
 ### Compressed read-only roots
 

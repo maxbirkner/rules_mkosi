@@ -3,6 +3,7 @@ load(
     "@rules_mkosi//mkosi:defs.bzl",
     "debian_lock",
     "devicetree",
+    "installer_addon",
     "installer_medium",
     "managed_python_test",
     "mkosi_base",
@@ -492,16 +493,19 @@ py_test(
     main = "uki_profiles_test.py",
 )
 
-# A medium that installs the release onto the disk behind one PCI root port; the release's UKI has the "Install" profile
-# of the configuration tree.
+installer_addon(name = "installer_addon")
+
+# A medium that installs the release onto the disk behind one PCI root port.
 installer_medium(
     name = "immutable_demo_installer",
+    addon = ":installer_addon",
     image = ":immutable_demo",
     target_devpaths = ["/devices/pci0000:00/0000:00:06.0/*"],
 )
 
 installer_medium_public_api_test(
     name = "installer_medium_public_provider_test",
+    addon = ":installer_addon",
     image = ":immutable_demo",
     target_under_test = ":immutable_demo_installer",
 )
@@ -532,6 +536,7 @@ py_test(
     name = "installer_medium_test",
     srcs = ["installer_medium_test.py"],
     args = [
+        "$(rootpath :installer_addon)",
         "$(rootpath :immutable_demo_installer_raw)",
         "$(rootpath :immutable_demo_installer_partition_metadata)",
         "$(rootpath :immutable_demo_raw)",
@@ -542,6 +547,7 @@ py_test(
         ":immutable_demo_installer_raw",
         ":immutable_demo_partition_metadata",
         ":immutable_demo_raw",
+        ":installer_addon",
     ],
     main = "installer_medium_test.py",
     deps = ["@rules_mkosi//mkosi:esp_manifest_lib"],

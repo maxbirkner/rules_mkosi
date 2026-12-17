@@ -1,8 +1,8 @@
 """Checks the installation media of a release and of its Secure Boot signed image against the images themselves.
 
 Each medium must have the image's partitions followed by a pristine ESP that holds the image's ESP byte for byte, and
-an ESP that differs from the image's only by the target selector, the loader.conf default of the "Install" profile, and
-the UKI's file name without its boot counter.
+an ESP that differs from the image's only by the target selector and the install addon. The addons of both install
+modes must be addons, with the expected command line, and building one twice must give the same bytes.
 """
 
 import hashlib
@@ -15,14 +15,16 @@ from typing import Any
 
 import rules_mkosi_esp_manifest as esp_manifest
 
-from mkosi.private import gpt_partitions, partition_metadata
+from mkosi.private import gpt_partitions, installer_addon, partition_metadata, secure_boot
 from mkosi.tests.runfile_paths import resolve_runfile
 
-_SLOT_LABEL = "rules-mkosi-installer_1"
-_DEFAULT = "default rules-mkosi-installer_1.efi@rules-mkosi-install"
-_UKI = "EFI/Linux/rules-mkosi-installer_1+3.efi"
-_UNCOUNTED_UKI = "EFI/Linux/rules-mkosi-installer_1.efi"
+_SLOT_LABEL = "rules-mkosi-profiles_1"
+_ADDON = "loader/addons/rules-mkosi-install.addon.efi"
 _INSTALLER_CONF = "rules-mkosi/installer.conf"
+_INSTALL_MODE = (
+    "systemd.volatile=overlay rd.systemd.mask=systemd-repart.service systemd.mask=systemd-repart.service "
+    "systemd.mask=systemd-bless-boot.service systemd.unit=rules-mkosi-install.target"
+)
 _SELECTOR_COMMENT = "# rules_mkosi installation target: one glob over udev's DEVPATH per TargetDevpath= line.\n"
 _SELECTOR = _SELECTOR_COMMENT + (
     "TargetDevpath=/devices/pci0000:00/0000:00:06.0/*\nTargetDevpath=/devices/pci0000:00/0000:00:1d.0/*\n"
@@ -49,6 +51,7 @@ class MediumTest(unittest.TestCase):
     """Compares a medium with the release image that it derives from."""
 
     medium: pathlib.Path
+    addon: pathlib.Path
     image: pathlib.Path
     medium_metadata: dict[str, Any]
     image_metadata: dict[str, Any]
@@ -56,7 +59,7 @@ class MediumTest(unittest.TestCase):
 
     @classmethod
     def load(cls, paths: list[pathlib.Path]) -> None:
-        cls.medium, medium_metadata, cls.image, image_metadata = paths
+        cls.medium, medium_metadata, cls.addon, cls.image, image_metadata = paths
         cls.medium_metadata = json.loads(medium_metadata.read_text(encoding="utf-8"))
         cls.image_metadata = json.loads(image_metadata.read_text(encoding="utf-8"))
 
@@ -74,40 +77,65 @@ class MediumTest(unittest.TestCase):
             (pristine["label"], pristine["type_guid"], pristine["size_bytes"], pristine["number"]),
         )
         self.assertEqual(-(-end // alignment) * alignment, pristine["start_bytes"])
+        # The image's ESP has no addon, so neither has the pristine ESP that the target gets.
         self.assertEqual(
             hash_range(self.image, esp["start_bytes"], esp["size_bytes"]),
             hash_range(self.medium, pristine["start_bytes"], pristine["size_bytes"]),
         )
+        self.assertNotIn(_ADDON, read_esp_files(self.image))
         _, _, primary, _ = partition_metadata.read_gpt(self.medium)
         entry = (pristine["number"] - 1) * primary["entry_size"]
         self.assertEqual((1 << 1) | (1 << 63), struct.unpack_from("<Q", primary["array"], entry + 48)[0])
 
-    def test_esp_differs_only_by_the_selector_the_default_entry_and_the_uki_name(self) -> None:
+    def test_esp_differs_only_by_the_selector_and_the_addon(self) -> None:
         image_files = read_esp_files(self.image)
         medium_files = read_esp_files(self.medium)
-        image_files[_UNCOUNTED_UKI] = image_files.pop(_UKI)
         self.assertEqual(self.selector, medium_files.pop(_INSTALLER_CONF).decode())
-        loader_conf = image_files.pop("loader/loader.conf").decode().splitlines()
-        expected = [line for line in loader_conf if line.split()[:1] != ["default"]] + [_DEFAULT]
-        self.assertEqual(expected, medium_files.pop("loader/loader.conf").decode().splitlines())
+        self.assertEqual(self.addon.read_bytes(), medium_files.pop(_ADDON))
         self.assertEqual(image_files, medium_files)
+
+    def test_addon_appends_the_install_mode(self) -> None:
+        addon = self.addon.read_bytes()
+        self.assertEqual("rules_mkosi.install=require " + _INSTALL_MODE, installer_addon.read_addon_cmdline(addon))
+        names = [name for name, _ in secure_boot.read_pe_sections(addon)]
+        self.assertNotIn(".linux", names)
+        self.assertIn(".sbat", names)
 
 
 class SecureBootMediumTest(MediumTest):
-    """Compares the medium of the Secure Boot signed image, which has no target selector, with that image."""
+    """Compares the medium of the Secure Boot signed image, which has a signed addon and no selector, with the image."""
 
     def test_keeps_secure_boot_enrollment(self) -> None:
         loader_conf = esp_manifest.read_esp_file(self.medium, "loader/loader.conf").decode().splitlines()
         self.assertIn("secure-boot-enroll force", loader_conf)
         self.assertEqual(esp_manifest.read_esp_manifest(self.image), esp_manifest.read_esp_manifest(self.medium))
 
+    def test_addon_is_signed(self) -> None:
+        secure_boot.parse_pe(self.addon.read_bytes(), True)
+
+
+class AddonTest(unittest.TestCase):
+    """Checks the addons of both install modes."""
+
+    unsigned: pathlib.Path
+    again: pathlib.Path
+    erase: pathlib.Path
+
+    def test_is_reproducible(self) -> None:
+        self.assertEqual(self.unsigned.read_bytes(), self.again.read_bytes())
+
+    def test_erase_addon_forces_the_installation(self) -> None:
+        cmdline = installer_addon.read_addon_cmdline(self.erase.read_bytes())
+        self.assertEqual("rules_mkosi.install=force " + _INSTALL_MODE, cmdline)
+
 
 def main() -> None:
-    paths = [resolve_runfile(path) for path in sys.argv[1:9]]
-    MediumTest.load(paths[:4])
+    paths = [resolve_runfile(path) for path in sys.argv[1:13]]
+    MediumTest.load(paths[:5])
     MediumTest.selector = _SELECTOR
-    SecureBootMediumTest.load(paths[4:])
+    SecureBootMediumTest.load(paths[5:10])
     SecureBootMediumTest.selector = _SELECTOR_COMMENT
+    AddonTest.unsigned, AddonTest.again, AddonTest.erase = paths[2], paths[10], paths[11]
     unittest.main(argv=sys.argv[:1])
 
 

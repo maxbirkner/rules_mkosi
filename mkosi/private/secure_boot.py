@@ -233,6 +233,24 @@ def parse_pe(data: bytes, signed: bool) -> PeLayout:
     }
 
 
+def read_pe_sections(data: bytes) -> list[tuple[str, bytes]]:
+    """Returns the name and content of every section of a signed or unsigned PE/COFF image, in table order.
+
+    The content is the section's raw data up to its virtual size. Raises ValueError for malformed headers.
+    """
+    optional, optional_size, _, section_count = _pe_optional_header(data)
+    section_table, size_headers, _ = _header_layout(data, optional, optional_size, section_count)
+    sections = []
+    for index in range(section_count):
+        entry = section_table + index * 40
+        virtual_size, _, raw_size, raw_offset = struct.unpack_from("<IIII", data, entry + 8)
+        if raw_size and (raw_offset < size_headers or raw_offset + raw_size > len(data)):
+            raise ValueError("PE section raw data is out of bounds")
+        name = data[entry : entry + 8].rstrip(b"\0").decode("ascii", errors="replace")
+        sections.append((name, data[raw_offset : raw_offset + min(virtual_size, raw_size)] if raw_size else b""))
+    return sections
+
+
 def is_pe(data: bytes) -> bool:
     """Returns whether data has PE/COFF headers, signed or not."""
     try:

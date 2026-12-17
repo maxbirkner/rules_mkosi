@@ -91,6 +91,39 @@ devicetree(
 | <a id="devicetree-overlays"></a>overlays |  Overlays to apply in order: sources with `/plugin/;`, compiled like `src`, or compiled `.dtbo` files. Overlays can refer to the base's labels, such as `&uart0`, and to paths, such as `&{/soc}`.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 
 
+<a id="installer_addon"></a>
+
+## installer_addon
+
+<pre>
+load("@rules_mkosi//mkosi:defs.bzl", "installer_addon")
+
+installer_addon(<a href="#installer_addon-name">name</a>, <a href="#installer_addon-erase_target">erase_target</a>)
+</pre>
+
+Builds a systemd-stub command-line addon that boots a release in install mode.
+
+The addon is a PE/COFF binary with a `.cmdline` section and no kernel, built with ukify and the x86-64 addon stub of
+the pinned Debian tools. installer_medium places it at `loader/addons/rules-mkosi-install.addon.efi` on the medium's ESP,
+where systemd-stub loads it for every UKI that it boots and appends its command line to the UKI's own; with Secure
+Boot, systemd-stub loads only an addon that the firmware verifies. The release's own disk image and the medium's
+pristine ESP have no addon, so the installed release boots unchanged.
+
+The command line is `rules_mkosi.install=require`, or `rules_mkosi.install=force` with erase_target, followed by
+`systemd.volatile=overlay rd.systemd.mask=systemd-repart.service systemd.mask=systemd-repart.service systemd.mask=systemd-bless-boot.service systemd.unit=rules-mkosi-install.target`, which keep the medium unchanged while the installer runs.
+
+Returns InstallerAddonInfo and DefaultInfo with the unsigned addon. Sign it like a UKI with
+`secure_boot_signing_request(image = <this target>)` and secure_boot_import_response.
+
+**ATTRIBUTES**
+
+
+| Name  | Description | Type | Mandatory | Default |
+| :------------- | :------------- | :------------- | :------------- | :------------- |
+| <a id="installer_addon-name"></a>name |  A unique name for this target.   | <a href="https://bazel.build/concepts/labels#target-names">Name</a> | required |  |
+| <a id="installer_addon-erase_target"></a>erase_target |  Let the installer erase a target disk that is not empty (`rules_mkosi.install=force`) instead of stopping before it writes to one (`rules_mkosi.install=require`, the default).<br><br>A medium carries one addon, so a medium that erases is a separate medium with its own addon.   | Boolean | optional |  `False`  |
+
+
 <a id="installer_medium"></a>
 
 ## installer_medium
@@ -98,7 +131,7 @@ devicetree(
 <pre>
 load("@rules_mkosi//mkosi:defs.bzl", "installer_medium")
 
-installer_medium(<a href="#installer_medium-name">name</a>, <a href="#installer_medium-image">image</a>, <a href="#installer_medium-target_devpaths">target_devpaths</a>)
+installer_medium(<a href="#installer_medium-name">name</a>, <a href="#installer_medium-addon">addon</a>, <a href="#installer_medium-image">image</a>, <a href="#installer_medium-target_devpaths">target_devpaths</a>)
 </pre>
 
 Writes an installation medium for a USB drive from a UEFI release disk image.
@@ -106,15 +139,14 @@ Writes an installation medium for a USB drive from a UEFI release disk image.
 The medium is a copy of the image with three changes:
 
 - A partition labelled `rules-mkosi-pristine-esp`, appended after the last partition, holds a block copy of the ESP as
-  built, which the installer copies to the target, so the target counts its boot tries from the start and gets no
-  random seed that booting the medium wrote to the medium's own ESP. The partition has rules_mkosi's own type
-  `d71184bb-51e4-4ece-9f9e-1eb46f515241` and GPT attribute bit 1, so firmware does not mount or boot it, and neither
-  systemd-gpt-auto-generator nor systemd-repart acts on it.
+  built, which the installer copies to the target. The target therefore gets no addon, counts its boot tries from the
+  start, and gets no random seed that booting the medium wrote to the medium's own ESP. The partition has
+  rules_mkosi's own type `d71184bb-51e4-4ece-9f9e-1eb46f515241` and GPT attribute bit 1, so firmware does not mount or
+  boot it, and neither systemd-gpt-auto-generator nor systemd-repart acts on it.
 - The ESP gets `rules-mkosi/installer.conf` with target_devpaths.
-- The ESP's `loader/loader.conf` gets a `default` that matches the boot entry of the "Install" profile of the
-  release's UKI, `<UKI file name>@rules-mkosi-install`, and the UKI loses its boot counter on the medium, such as
-  `os_1+3.efi` becoming `os_1.efi`: systemd-boot 257.10 to 257.13, which Debian 13 ships, give every profile of a
-  boot-counted UKI the same entry ID. A `LoaderEntryDefault` or `LoaderEntryOneShot` EFI variable takes precedence.
+- The ESP gets the addon at `loader/addons/rules-mkosi-install.addon.efi`, so systemd-stub boots every UKI of the medium
+  in install mode; the build fails with INSTALLER_MEDIUM_INVALID unless it is an addon whose command line sets
+  `rules_mkosi.install=`.
 
 The medium does not change the bytes that reach the target, so it does not change the release's version.
 
@@ -128,7 +160,8 @@ image.
 | Name  | Description | Type | Mandatory | Default |
 | :------------- | :------------- | :------------- | :------------- | :------------- |
 | <a id="installer_medium-name"></a>name |  A unique name for this target.   | <a href="https://bazel.build/concepts/labels#target-names">Name</a> | required |  |
-| <a id="installer_medium-image"></a>image |  The release to install: a UEFI release mkosi_image with unified_kernel_image = "unsigned" and verity = "hash", or a secure_boot_signed_image of one.<br><br>Its UKI must have a profile with `ID=rules-mkosi-install`, which the medium boots by default; the build fails with INSTALLER_PROFILE_MISSING otherwise. An image that derives its version with image_version_from_inputs and declares signing material must be passed as the secure_boot_signed_image that signs it as declared, and an unsigned image must not declare any, as for sysupdate_payload; see docs/sysupdate-ab.md#versions-derived-from-the-inputs.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |
+| <a id="installer_medium-addon"></a>addon |  The install-mode addon that the medium boots the release with: an installer_addon for an unsigned image, or, for a secure_boot_signed_image, the secure_boot_import_response that signed the installer_addon with the certificate that signed the image's UKI.<br><br>An installer_addon with erase_target makes a medium that may erase the target disk.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |
+| <a id="installer_medium-image"></a>image |  The release to install: an amd64 UEFI release mkosi_image with unified_kernel_image = "unsigned" and verity = "hash", or a secure_boot_signed_image of one.<br><br>An image that derives its version with image_version_from_inputs and declares signing material must be passed as the secure_boot_signed_image that signs it as declared, and an unsigned image must not declare any, as for sysupdate_payload; see docs/sysupdate-ab.md#versions-derived-from-the-inputs.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |
 | <a id="installer_medium-target_devpaths"></a>target_devpaths |  Glob patterns over udev's DEVPATH of the disk to install onto, such as `/devices/pci0000:00/0000:00:06.0/*` for the disk behind one PCI root port.<br><br>Each pattern starts with `/devices/` and contains only letters, digits and the characters `/:._-+!,@~=*?[]^`. The medium's ESP holds them in `rules-mkosi/installer.conf`, so one release serves hardware with different disk layouts without a rebuild. Empty, the default, selects the only empty disk.   | List of strings | optional |  `[]`  |
 
 
@@ -517,7 +550,7 @@ secure_boot_import_response; the import selects the fixture's binary that matche
 | :------------- | :------------- | :------------- | :------------- | :------------- |
 | <a id="secure_boot_ephemeral_test_fixture-name"></a>name |  A unique name for this target.   | <a href="https://bazel.build/concepts/labels#target-names">Name</a> | required |  |
 | <a id="secure_boot_ephemeral_test_fixture-esp_paths"></a>esp_paths |  ESP binaries of every image to sign as well, such as EFI/systemd/systemd-bootx64.efi.   | List of strings | optional |  `[]`  |
-| <a id="secure_boot_ephemeral_test_fixture-images"></a>images |  UEFI release images whose unsigned UKIs, and esp_paths, the fixture signs.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | required |  |
+| <a id="secure_boot_ephemeral_test_fixture-images"></a>images |  UEFI release images whose unsigned UKIs, and esp_paths, the fixture signs, and installer_addon targets, whose addons it signs.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | required |  |
 
 
 <a id="secure_boot_import_response"></a>
@@ -633,7 +666,7 @@ certificate: the image's unsigned UKI, or a boot binary on its ESP such as syste
 | <a id="secure_boot_signing_request-name"></a>name |  A unique name for this target.   | <a href="https://bazel.build/concepts/labels#target-names">Name</a> | required |  |
 | <a id="secure_boot_signing_request-certificate"></a>certificate |  Expected signer certificate: a single file or a secure_boot_ephemeral_test_fixture.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |
 | <a id="secure_boot_signing_request-esp_path"></a>esp_path |  Path of the PE/COFF binary to sign on the image's ESP, such as EFI/systemd/systemd-bootx64.efi.<br><br>Empty, the default, requests the image's unsigned UKI. Any other value requires a release image, whose ESP the request reads the binary from.   | String | optional |  `""`  |
-| <a id="secure_boot_signing_request-image"></a>image |  UEFI release mkosi_image with an unsigned UKI.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |
+| <a id="secure_boot_signing_request-image"></a>image |  UEFI release mkosi_image with an unsigned UKI, or an installer_addon, whose request has the ESP path of the addon on an installation medium and needs an empty esp_path.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |
 | <a id="secure_boot_signing_request-signature_algorithm"></a>signature_algorithm |  Required embedded signature algorithm.   | String | optional |  `"authenticode-sha256"`  |
 
 
@@ -852,6 +885,32 @@ Pinned Debian userspace tools and provenance.
 | <a id="DebianToolsInfo-user_mode_emulators"></a>user_mode_emulators |  Dict from a foreign Debian architecture, such as `arm64`, to the static user-mode emulator that runs programs of that architecture on the execution platform.    |
 
 
+<a id="InstallerAddonInfo"></a>
+
+## InstallerAddonInfo
+
+<pre>
+load("@rules_mkosi//mkosi:defs.bzl", "InstallerAddonInfo")
+
+InstallerAddonInfo(<a href="#InstallerAddonInfo-architecture">architecture</a>, <a href="#InstallerAddonInfo-cmdline">cmdline</a>, <a href="#InstallerAddonInfo-erase_target">erase_target</a>, <a href="#InstallerAddonInfo-esp_path">esp_path</a>, <a href="#InstallerAddonInfo-format_version">format_version</a>, <a href="#InstallerAddonInfo-unsigned_binary">unsigned_binary</a>)
+</pre>
+
+An unsigned systemd-stub addon from installer_addon that boots a release in install mode.
+
+Sign it with secure_boot_signing_request and secure_boot_import_response, or pass it to installer_medium unsigned.
+
+**FIELDS**
+
+| Name  | Description |
+| :------------- | :------------- |
+| <a id="InstallerAddonInfo-architecture"></a>architecture |  Debian architecture of the UKIs that the addon applies to, currently always `amd64`.    |
+| <a id="InstallerAddonInfo-cmdline"></a>cmdline |  The kernel command line that the addon appends to the UKI's own.    |
+| <a id="InstallerAddonInfo-erase_target"></a>erase_target |  Whether the installer may erase a target disk that is not empty.    |
+| <a id="InstallerAddonInfo-esp_path"></a>esp_path |  The ESP path at which installer_medium places the addon, `loader/addons/rules-mkosi-install.addon.efi`.    |
+| <a id="InstallerAddonInfo-format_version"></a>format_version |  Contract version, currently mkosi-installer-addon-v1.    |
+| <a id="InstallerAddonInfo-unsigned_binary"></a>unsigned_binary |  The unsigned addon PE/COFF binary, with a `.cmdline` section and no kernel.    |
+
+
 <a id="InstallerMediumInfo"></a>
 
 ## InstallerMediumInfo
@@ -859,8 +918,8 @@ Pinned Debian userspace tools and provenance.
 <pre>
 load("@rules_mkosi//mkosi:defs.bzl", "InstallerMediumInfo")
 
-InstallerMediumInfo(<a href="#InstallerMediumInfo-architecture">architecture</a>, <a href="#InstallerMediumInfo-format_version">format_version</a>, <a href="#InstallerMediumInfo-image">image</a>, <a href="#InstallerMediumInfo-installer_config">installer_config</a>, <a href="#InstallerMediumInfo-partition_metadata">partition_metadata</a>,
-                    <a href="#InstallerMediumInfo-raw_image">raw_image</a>)
+InstallerMediumInfo(<a href="#InstallerMediumInfo-addon">addon</a>, <a href="#InstallerMediumInfo-architecture">architecture</a>, <a href="#InstallerMediumInfo-format_version">format_version</a>, <a href="#InstallerMediumInfo-image">image</a>, <a href="#InstallerMediumInfo-installer_config">installer_config</a>,
+                    <a href="#InstallerMediumInfo-partition_metadata">partition_metadata</a>, <a href="#InstallerMediumInfo-raw_image">raw_image</a>)
 </pre>
 
 An installation medium from installer_medium.
@@ -871,6 +930,7 @@ It is not an MkosiImageInfo, so a medium cannot be passed where a release image 
 
 | Name  | Description |
 | :------------- | :------------- |
+| <a id="InstallerMediumInfo-addon"></a>addon |  The install-mode addon that the medium's ESP holds at `loader/addons/rules-mkosi-install.addon.efi`: the installer_addon's unsigned binary, or the signed binary of secure_boot_import_response.    |
 | <a id="InstallerMediumInfo-architecture"></a>architecture |  Debian architecture of the release, such as `amd64`.    |
 | <a id="InstallerMediumInfo-format_version"></a>format_version |  Contract version, currently mkosi-installer-medium-v1.    |
 | <a id="InstallerMediumInfo-image"></a>image |  MkosiImageInfo of the release image that the medium installs: the mkosi_image, or the secure_boot_signed_image of it whose ESP, keys and signed binaries the target gets.    |
