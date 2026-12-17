@@ -43,7 +43,7 @@ AAVMF_VARS_SHA256 = "b3b855c5a80310168051164986855692d1bdb06e67619856177965cd87c
 # 13 snapshot that the Debian tools use. Its OVMF_VARS_4M.fd is an empty variable store, so firmware starts in Setup Mode.
 OVMF_SECURE_BOOT_VERSION = "2025.02-8+deb13u1"
 OVMF_SECURE_BOOT_URLS = [
-    "https://snapshot.debian.org/archive/debian/20260912T080811Z/pool/main/e/edk2/ovmf_2025.02-8%2Bdeb13u1_all.deb",
+    "https://snapshot.debian.org/archive/debian/20261217T023426Z/pool/main/e/edk2/ovmf_2025.02-8%2Bdeb13u1_all.deb",
     "https://deb.debian.org/debian/pool/main/e/edk2/ovmf_2025.02-8%2Bdeb13u1_all.deb",
 ]
 OVMF_SECURE_BOOT_SHA256 = "78e0d54df11fc77406cb7a0bc9a39e5bca6d1cbe06556b91d9a73491c52decdf"

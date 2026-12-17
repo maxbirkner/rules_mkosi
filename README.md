@@ -28,7 +28,7 @@ As a consequence, `ForeignUIDRange=yes` is not supported and fails the build.
 | --- | --- |
 | mkosi | 27.1 (`systemd/mkosi@ecf7f5702bb2052b7a69cab3fe7d37bc3b9ad77b`) |
 | Python for mkosi | 3.14, from rules_python |
-| Debian tools and snapshot | Debian 13, snapshot `20260912T080811Z`, for amd64 and arm64, with a static python-build-standalone Python for each CPU |
+| Debian tools and snapshot | Debian 13, snapshot `20261217T023426Z`, for amd64 and arm64, with a static python-build-standalone Python for each CPU |
 | QEMU | 11.0.0.1, from [rules_qemu](https://github.com/hermeticbuild/rules_qemu); `qemu-system-x86_64`, `qemu-system-aarch64` and the static user-mode `qemu-aarch64` for Linux x86-64 hosts, and both system emulators for Linux aarch64 hosts, from the same [qemu-prebuilt](https://github.com/hermeticbuild/qemu-prebuilt) release |
 | OVMF and AAVMF | `edk2-stable202605-r1` |
 | SeaBIOS | `rel-1.17.0-0-gb52ca86e094d-prebuilt.qemu.org` |
@@ -99,7 +99,7 @@ For stricter isolation, start the server without supplementary groups, for examp
 [Distribution]
 Distribution=debian
 Release=trixie
-Snapshot=20260912T080811Z
+Snapshot=20261217T023426Z
 
 [Output]
 Format=disk
@@ -254,7 +254,7 @@ mkosi_image(
     mode = "release",
     debian_snapshot = "@mkosi_debian_snapshot//:repository",
     release_seed = "00000000-0000-4000-8000-000000000015",
-    release_source_date_epoch = 1789200491,
+    release_source_date_epoch = 1797474866,
 )
 ```
 
@@ -273,7 +273,7 @@ A configuration that sets `SYSTEMD_REPART_MKFS_OPTIONS_EXT4` with `Environment=`
 Use `rootfs_payloads` instead of scripts for extra content.
 
 A `release_source_date_epoch` of `0` makes systemd-sysusers record a 1970 password change, which forces a password change on first login.
-Use a real epoch, such as the snapshot time (`1789200491` for `20260912T080811Z`).
+Use a real epoch, such as the snapshot time (`1797474866` for `20261217T023426Z`).
 
 ### Legacy BIOS
 
@@ -343,7 +343,7 @@ mkosi_base(
     debian_snapshot = "@my_debian//:repository",
     extra_packages = ["@vendor_kernel_deb//file"],
     release_seed = "00000000-0000-4000-8000-000000000015",
-    release_source_date_epoch = 1789200491,
+    release_source_date_epoch = 1797474866,
 )
 ```
 
@@ -367,7 +367,7 @@ Build an arm64 image from an arm64 snapshot, such as `@mkosi_debian_snapshot_arm
 [Distribution]
 Distribution=debian
 Release=trixie
-Snapshot=20260912T080811Z
+Snapshot=20261217T023426Z
 Architecture=arm64
 ```
 
@@ -471,7 +471,7 @@ For other packages, components, or a different snapshot time, lock your own.
      "sources": [
        {
          "channel": "trixie main non-free-firmware",
-         "url": "https://snapshot.debian.org/archive/debian/20260912T080811Z"
+         "url": "https://snapshot.debian.org/archive/debian/20261217T023426Z"
        }
      ],
      "archs": ["amd64"],
@@ -529,7 +529,7 @@ For other packages, components, or a different snapshot time, lock your own.
    [Distribution]
    Distribution=debian
    Release=trixie
-   Snapshot=20260912T080811Z
+   Snapshot=20261217T023426Z
    Repositories=non-free-firmware
    ```
 
