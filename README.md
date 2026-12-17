@@ -45,7 +45,7 @@ Add to the root `MODULE.bazel`, using the latest version from the [releases](htt
 bazel_dep(name = "rules_mkosi", version = "0.0.2")
 
 # QEMU binaries used by the mkosi toolchain repository.
-bazel_dep(name = "rules_qemu", version = "0.3.0")
+bazel_dep(name = "rules_qemu", version = "0.4.0")
 qemu = use_extension("@rules_qemu//qemu/extension:qemu.bzl", "qemu")
 use_repo(
     qemu,
@@ -662,7 +662,7 @@ To select another bootstrap platform, give it the musl constraint, and `@llvm//c
 common --@rules_mkosi//mkosi/toolchain:bootstrap_platform=//platforms:my_static_platform
 ```
 
-Naming the `@llvm//constraints/...` labels in your own platforms, as in the remote-execution example, requires your own `bazel_dep(name = "llvm", version = "0.8.5")` or newer, since a module can only use the repositories of its direct dependencies; inheriting them through `parents` does not.
+Naming the `@llvm//constraints/...` labels in your own platforms, as in the remote-execution example, requires your own `bazel_dep(name = "llvm", version = "0.8.27")` or newer, since a module can only use the repositories of its direct dependencies; inheriting them through `parents` does not.
 The flags affect only the bootstrap executables.
 For a bootstrap platform without the musl constraint, the first registered C/C++ toolchain that matches it builds the executables and must link them statically.
 [`e2e/module_resolution/consumer_isolation`](e2e/module_resolution/consumer_isolation), with a first-priority glibc toolchain of another compiler and its own musl bootstrap platform, [`e2e/module_resolution/rules_cc_first`](e2e/module_resolution/rules_cc_first), with rules_cc's host toolchain ahead of rules_mkosi's registrations, and [`e2e/module_resolution/llvm_consumer`](e2e/module_resolution/llvm_consumer), which pins the `llvm` module and registers its toolchains for its own glibc targets, are working examples.

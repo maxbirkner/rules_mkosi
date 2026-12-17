@@ -11,7 +11,7 @@ python_lines=0
 while IFS= read -r module_line
 do
     case "$module_line" in
-        *'bazel_dep(name = "rules_qemu", version = "0.3.0")'*) qemu=1 ;;
+        *'bazel_dep(name = "rules_qemu", version = "0.4.0")'*) qemu=1 ;;
     esac
     case "$module_line" in
         *"python_version = \"$python_version\""*) python_lines=$((python_lines + 1)) ;;
@@ -27,6 +27,6 @@ done < "$module_file"
     exit 1
 }
 [ "$qemu" -eq 1 ] || {
-    echo "compatibility guard expects the pinned rules_qemu 0.3.0 dependency" >&2
+    echo "compatibility guard expects the pinned rules_qemu 0.4.0 dependency" >&2
     exit 1
 }
