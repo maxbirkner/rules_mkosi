@@ -17,6 +17,16 @@ load(
 )
 load("//mkosi/private:devicetree_rule.bzl", _devicetree = "devicetree")
 load(
+    "//mkosi/private:installer_addon.bzl",
+    _InstallerAddonInfo = "InstallerAddonInfo",
+    _installer_addon = "installer_addon",
+)
+load(
+    "//mkosi/private:installer_medium.bzl",
+    _InstallerMediumInfo = "InstallerMediumInfo",
+    _installer_medium = "installer_medium",
+)
+load(
     "//mkosi/private:managed_python_test.bzl",
     _ManagedPythonTestInfo = "ManagedPythonTestInfo",
     _managed_python_test = "managed_python_test",
@@ -114,6 +124,10 @@ secure_boot_signing_manifest = _secure_boot_signing_manifest
 secure_boot_import_response = _secure_boot_import_response
 secure_boot_ephemeral_test_fixture = _secure_boot_ephemeral_test_fixture
 secure_boot_signed_image = _secure_boot_signed_image
+InstallerAddonInfo = _InstallerAddonInfo
+installer_addon = _installer_addon
+InstallerMediumInfo = _InstallerMediumInfo
+installer_medium = _installer_medium
 SysupdatePayloadInfo = _SysupdatePayloadInfo
 sysupdate_payload = _sysupdate_payload
 sysupdate_transfers = _sysupdate_transfers

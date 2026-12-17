@@ -5,6 +5,8 @@ load(
     "@rules_mkosi//mkosi:defs.bzl",
     "DebianSnapshotInfo",
     "DebianToolsInfo",
+    "InstallerAddonInfo",
+    "InstallerMediumInfo",
     "MkosiBaseInfo",
     "MkosiConfigTreeInfo",
     "MkosiImageInfo",
@@ -313,4 +315,41 @@ def _image_architecture_test_impl(ctx):
 image_architecture_test = analysistest.make(
     _image_architecture_test_impl,
     attrs = {"expected_architecture": attr.string(mandatory = True)},
+)
+
+def _installer_medium_public_api_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    asserts.false(env, MkosiImageInfo in target, "a medium must not pass where a release image is expected")
+    info = target[InstallerMediumInfo]
+    image = ctx.attr.image[MkosiImageInfo]
+    asserts.equals(env, "mkosi-installer-medium-v1", info.format_version)
+    asserts.equals(env, image.architecture, info.architecture)
+    asserts.equals(env, image.partition_metadata, info.image.partition_metadata)
+    asserts.equals(env, ctx.attr.addon[InstallerAddonInfo].unsigned_binary, info.addon)
+    asserts.false(env, ctx.attr.addon[InstallerAddonInfo].erase_target)
+    asserts.equals(env, [info.raw_image], target[OutputGroupInfo].raw_image.to_list())
+    asserts.equals(
+        env,
+        sorted([info.raw_image, info.partition_metadata, info.installer_config]),
+        sorted(target[DefaultInfo].files.to_list()),
+    )
+    return analysistest.end(env)
+
+installer_medium_public_api_test = analysistest.make(
+    _installer_medium_public_api_test_impl,
+    attrs = {
+        "addon": attr.label(mandatory = True, providers = [InstallerAddonInfo]),
+        "image": attr.label(mandatory = True, providers = [MkosiImageInfo]),
+    },
+)
+
+def _installer_medium_partition_metadata_file_impl(ctx):
+    """Selects the medium's partition metadata through InstallerMediumInfo rather than output names."""
+    return [DefaultInfo(files = depset([ctx.attr.medium[InstallerMediumInfo].partition_metadata]))]
+
+installer_medium_partition_metadata_file = rule(
+    implementation = _installer_medium_partition_metadata_file_impl,
+    attrs = {"medium": attr.label(mandatory = True, providers = [InstallerMediumInfo])},
+    doc = "Selects InstallerMediumInfo.partition_metadata through the public medium provider.",
 )

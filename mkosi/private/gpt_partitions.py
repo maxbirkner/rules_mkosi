@@ -15,6 +15,11 @@ BIOS_BOOT = "21686148-6449-6e6f-744e-656564454649"
 # systemd-sysupdate labels inactive A/B slots "_empty"; they carry no verity data.
 EMPTY_SLOT_LABEL = "_empty"
 ESP = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+# The partition of an installation medium that holds a block copy of the release's ESP as built. Its type is
+# rules_mkosi's own, so that neither firmware nor systemd-gpt-auto-generator, systemd-repart or systemd-sysupdate, which
+# act only on types that they know or that a definition names, treats it as an ESP or as a generic Linux data partition.
+PRISTINE_ESP = "d71184bb-51e4-4ece-9f9e-1eb46f515241"
+PRISTINE_ESP_LABEL = "rules-mkosi-pristine-esp"
 
 
 @dataclass(frozen=True)

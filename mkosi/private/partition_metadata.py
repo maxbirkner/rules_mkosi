@@ -46,7 +46,7 @@ class _HeaderFields(TypedDict):
     last_usable: int
 
 
-class _Header(TypedDict):
+class GptHeader(TypedDict):
     """A validated GPT header with its raw bytes and partition array."""
 
     array: bytes
@@ -179,7 +179,7 @@ def _header_fields(raw: bytes) -> _HeaderFields:
 
 def _header(
     image: IO[bytes], image_size: int, sector_size: int, lba: int, expected_backup: int, description: str
-) -> _Header:
+) -> GptHeader:
     raw = _read_exact(image, lba * sector_size, sector_size, image_size, description)
     header_size = _check_header_bytes(raw, sector_size, description)
     fields = _header_fields(raw)
@@ -219,7 +219,11 @@ def _sector_size(image: IO[bytes], image_size: int) -> int:
     return candidates[0]
 
 
-def _validated_gpt(path: str | Path) -> tuple[int, int, _Header, _Header]:
+def read_gpt(path: str | Path) -> tuple[int, int, GptHeader, GptHeader]:
+    """Returns the image size, the sector size, and the primary and backup headers of the validated GPT of an image.
+
+    Raises ValueError if a header or partition array is invalid or the two copies disagree.
+    """
     image_size = os.path.getsize(path)
     with open(path, "rb") as image:
         sector_size = _sector_size(image, image_size)
@@ -264,7 +268,7 @@ def _validate_ab_slots(partitions: Sequence[_Partition], slot_label: str, root_t
 
 
 def _check_entry_range(
-    number: int, first: int, last: int, primary: _Header, previous: tuple[int, int, int] | None
+    number: int, first: int, last: int, primary: GptHeader, previous: tuple[int, int, int] | None
 ) -> None:
     """Validates one partition extent against the usable range and the previous populated entry."""
     if first > last:
@@ -375,7 +379,7 @@ def read_partitions(path: str | Path, with_uuids: bool = False) -> tuple[int, li
     Raises ValueError if the GPT copies are invalid or disagree, or an entry is out of range, out of order,
     overlapping, not 1 MiB aligned, or has a label that is not UTF-16.
     """
-    _, sector_size, primary, _ = _validated_gpt(path)
+    _, sector_size, primary, _ = read_gpt(path)
     entry_size = primary["entry_size"]
     partitions: list[_SlotPartition] = []
     previous: tuple[int, int, int] | None = None
@@ -411,7 +415,7 @@ def project_image(
     }
 
 
-def _canonical_header(header: _Header, array_crc: int) -> bytes:
+def _canonical_header(header: GptHeader, array_crc: int) -> bytes:
     result = bytearray(header["raw_header"])
     result[16:20] = b"\0" * 4
     result[56:72] = b"\0" * 16
@@ -451,7 +455,7 @@ def canonical_image_sha256(path: str | Path, slot_label: str | None = None, arch
     slot_label is the expected label of a versioned A/B image's populated root slot, as for project_image.
     """
     project_image(path, slot_label=slot_label, architecture=architecture)
-    image_size, _, primary, backup = _validated_gpt(path)
+    image_size, _, primary, backup = read_gpt(path)
     normalized = bytearray(primary["array"])
     for slot in range(primary["count"]):
         offset = slot * primary["entry_size"]

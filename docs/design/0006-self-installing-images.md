@@ -17,9 +17,12 @@ Some of them have several identical disks, for example two M.2 NVMe drives of th
 
 - **The release installs itself.** There is no separate installer image: the release that runs on the device is also the installer, built and signed once.
   This is the "self-replicating" model that `CopyBlocks=auto` in [repart.d(5)](https://www.freedesktop.org/software/systemd/man/latest/repart.d.html) is meant for and that [ParticleOS](https://github.com/systemd/particleos) uses.
-- **Installing is a UKI profile.** `mkosi_image` builds the release's UKI with two extra [UKI profiles](https://uapi-group.org/specifications/specs/unified_kernel_image/#multi-profile-ukis), "Install" and "Install, erasing the target disk", whose command lines boot a volatile system that only runs the installer.
-  The profiles are part of the signed UKI, so installing needs no unsigned code under Secure Boot.
-- **An installation medium is a derived artifact.** `installer_medium` turns a release's disk image into a medium for a USB drive: the same partitions, a pristine copy of the ESP, the target selector, and a boot menu that starts the "Install" profile without a key press.
+- **Install mode is a command-line addon that only the medium carries.** `installer_addon` builds a [systemd-stub addon](https://uapi-group.org/specifications/specs/unified_kernel_image/#addon-uki-format) whose `.cmdline` boots a volatile system that only runs the installer, and `installer_medium` places it at `loader/addons/rules-mkosi-install.addon.efi` on the medium's ESP.
+  systemd-stub loads every `\loader\addons\*.addon.efi` for every UKI that it boots and appends its command line to the UKI's own, also when the UKI has an embedded `.cmdline`; with Secure Boot it loads the addon through the firmware's `LoadImage()`, so only an addon that the firmware verifies applies ([`load_all_addons()`](https://github.com/systemd/systemd/blob/v257.13/src/boot/stub.c#L1001-L1036) and [`load_addons()`](https://github.com/systemd/systemd/blob/v257.13/src/boot/stub.c#L537-L610) in v257.13).
+  The release's UKI is unchanged and the target's ESP, copied from the pristine ESP, has no addon, so the installed release never boots in install mode.
+  A Secure Boot medium carries the addon signed with the UKI's certificate through the existing signing-request flow, so installing needs no unsigned code.
+- **An installation medium is a derived artifact.** `installer_medium` turns a release's disk image into a medium for a USB drive: the same partitions, a pristine copy of the ESP, the target selector, and the addon, so that every boot of the medium installs.
+  Erasing a target that is not empty needs a separate medium with the addon of `installer_addon(erase_target = True)`; nothing on the boot menu of an ordinary medium erases.
 - **systemd-repart writes the target.** The installer generates partition definitions at run time that copy the release's partitions block by block with their type, UUID, label, size and flags, checks that the target is empty itself, and runs `systemd-repart --empty=require` against the target, or `--empty=force` when erasing it.
 - **The consumer selects the target disk by its hardware path.** `target_devpaths` are glob patterns over udev's `DEVPATH`, such as `/devices/pci0000:00/0000:00:06.0/*` for the disk behind one PCI root port.
   With exactly one matching disk the installation is unattended; otherwise the installer asks on the console.
@@ -28,12 +31,17 @@ Rejected alternatives:
 
 - **A separate installer image** carrying the release as a file keeps the release free of installer code and the medium free of the release's partition UUIDs, but needs a second image build per release, a second kernel and initrd to qualify, and its own Secure Boot signature.
 - **`systemd-repart --copy-from=<medium>`** copies every partition of the medium, including a pristine ESP that must not become a second ESP and any state partition that booting the medium in the normal profile created; generated definitions copy exactly the release's partitions.
+- **"Install" UKI profiles in the release** would sign install mode into the release's UKI and let a medium select it with `default` in `loader.conf`.
+  But systemd-boot 257.10 to 257.13, which Debian 13 ships, and 258.1 to 258.2 replace the entry ID of every profile of a UKI whose file name has a boot counter with the file name without the counter, so no `default`, `LoaderEntryDefault` or one-shot entry can tell the profiles apart, and the entries of profiles after the first sort before the default profile.
+  A QEMU boot of a boot-counted multi-profile UKI confirmed that systemd-boot 257.13 then boots profile 1, not profile 0: a release with "Install" profiles would boot the installer on the target's first boot and on the first boot after every A/B update.
+  systemd fixed it in [941b91600c](https://github.com/systemd/systemd/commit/941b91600cd57b19f4c6c8624459aec5a3e22014), released in 258.3 and 259 ([the faulty rewrite in v257.13](https://github.com/systemd/systemd/blob/v257.13/src/boot/boot.c#L1362-L1365), [the fix in v259](https://github.com/systemd/systemd/blob/v259/src/boot/boot.c#L2323-L2331)).
+  UKI profiles stay available to consumers, but install mode does not depend on them.
 - **`dd` of the whole image** leaves the backup GPT in the middle of a larger disk and has no notion of an empty target.
 - **Kernel device names or `/dev/disk/by-path`** are not stable: kernel names follow probe order, and `by-path` names the PCI bus number of the endpoint, which changes when a card is added in front of it; a root port's address does not.
 
 ## UKI profiles
 
-The installer depends on UKI profiles, which are useful on their own, so release images first support `UnifiedKernelImageProfiles=` and `mkosi.uki-profiles/` from the consumer's configuration.
+UKI profiles are useful on their own, so release images support `UnifiedKernelImageProfiles=` and `mkosi.uki-profiles/` from the consumer's configuration.
 mkosi combines the base `.cmdline` with each profile's `Cmdline=`, so every profile keeps the release's `roothash=`.
 
 - The UKI metadata describes the sections of every profile instead of the last section of each name, and requires `roothash=` in the `.cmdline` that applies to every profile.
@@ -41,14 +49,15 @@ mkosi combines the base `.cmdline` with each profile's `Cmdline=`, so every prof
 - A profile's `SignExpectedPcr=` is enabled by default, and mkosi 27.1 needs ukify 258 to build a profile that disables it, while the Debian 13 tools ship ukify 257.
   PCR signing needs a key, which release mode already rejects, so release mode sets `SignExpectedPcr=no` in the main configuration, which turns it off for the whole UKI, and leaves the profiles' setting at its default; validation rejects a profile that sets it.
 
-## The installing profiles
+## Install mode
 
-`mkosi_image(self_installing = True)` adds the installer to the image's root through the existing `rootfs_payloads` mechanism and two UKI profiles:
+`mkosi_image(self_installing = True)` adds the installer to the image's root through the existing `rootfs_payloads` mechanism; the release's UKI stays as it is.
+`installer_addon` builds the addon that starts it, with ukify and the x86-64 addon stub of the pinned Debian tools:
 
-| Profile ID | Title | Extra command line |
-| --- | --- | --- |
-| `rules-mkosi-install` | Install | `rules_mkosi.install=require` and the common arguments |
-| `rules-mkosi-install-erase` | Install, erasing the target disk | `rules_mkosi.install=force` and the common arguments |
+| `erase_target` | Extra command line |
+| --- | --- |
+| `False`, the default | `rules_mkosi.install=require` and the common arguments |
+| `True` | `rules_mkosi.install=force` and the common arguments |
 
 The common arguments are `systemd.volatile=overlay`, `rd.systemd.mask=systemd-repart.service`, `systemd.mask=systemd-repart.service`, `systemd.mask=systemd-bless-boot.service` and `systemd.unit=rules-mkosi-install.target`.
 They keep the medium unchanged: the root stays read-only under a tmpfs overlay, systemd-repart creates no state partition on the medium, and the medium's boot entry is not blessed.
@@ -57,12 +66,15 @@ The installer itself is a POSIX shell script that uses only tools that a self-in
 Analysis cannot see the image's packages, so the boot test of every self-installing image checks them, and the script fails with `INSTALLER_TOOL_MISSING` before it touches a disk.
 
 Consumer units that must not run while installing, for example a first-boot TPM enrollment or a unit that formats a data disk, add `ConditionKernelCommandLine=!rules_mkosi.install`.
-The documentation lists this contract next to the profiles.
+The documentation lists this contract next to the addon.
+
+The addon is a PE/COFF binary with a `.cmdline` section and no kernel.
+`secure_boot_signing_request(image = <the installer_addon>)` requests its signature like that of a UKI, with the addon's ESP path on the medium, and `secure_boot_import_response` imports it.
 
 ## The installation medium
 
 ```starlark
-load("@rules_mkosi//mkosi:defs.bzl", "installer_medium", "mkosi_image")
+load("@rules_mkosi//mkosi:defs.bzl", "installer_addon", "installer_medium", "mkosi_image")
 
 mkosi_image(
     name = "os",
@@ -70,8 +82,11 @@ mkosi_image(
     # Other attributes of a release image.
 )
 
+installer_addon(name = "install")
+
 installer_medium(
     name = "os_installer",
+    addon = ":install",  # For a secure_boot_signed_image, the secure_boot_import_response of the addon.
     image = ":os",  # Or a secure_boot_signed_image of it.
     target_devpaths = ["/devices/pci0000:00/0000:00:06.0/*"],
 )
@@ -80,17 +95,17 @@ installer_medium(
 `installer_medium` copies the disk image and changes three things; the changes to the ESP use the tools that `secure_boot_signed_image` already uses:
 
 - It appends a partition labelled `rules-mkosi-pristine-esp` that holds a block copy of the ESP as built.
-  Booting the medium changes its ESP: systemd-boot counts down the tries in the UKI's file name and writes `loader/random-seed`, and the medium's `loader/loader.conf` starts the installer.
-  The target gets the pristine copy, so its first boot counts its tries from the start and no two devices share a random seed.
+  Booting the medium changes its ESP: systemd-boot counts down the tries in the UKI's file name and writes `loader/random-seed`, and the medium's ESP also holds the addon and the selector.
+  The target gets the pristine copy, so its first boot counts its tries from the start, it has no addon, and no two devices share a random seed.
+  The partition has its own type, `d71184bb-51e4-4ece-9f9e-1eb46f515241`, so it is neither a second ESP nor a generic Linux data partition that a `repart.d` definition of the release could adopt, and GPT attribute bit 1, which tells firmware not to produce a block I/O protocol for it; [edk2 skips such partitions](https://github.com/tianocore/edk2/blob/edk2-stable202411/MdeModulePkg/Universal/Disk/PartitionDxe/Gpt.c#L739-L744), so firmware never mounts or boots the copy.
 - It writes `rules-mkosi/installer.conf` into the medium's ESP with the target selector, so that one release serves hardware with different disk layouts without a rebuild.
-- It sets `default` in the medium's `loader/loader.conf` to the "Install" profile of the release's UKI, with a pattern such as `<image_id>_<image_version>*.efi@rules-mkosi-install` that still matches once systemd-boot has counted down the tries in the file name.
-  The erasing profile is never a default; choosing it needs the boot menu.
-  A `LoaderEntryDefault` or `LoaderEntryOneShot` EFI variable that a previous operating system set takes precedence over `loader.conf`; new devices have none, and on others the boot menu still offers the profile.
+- It writes the addon to `loader/addons/rules-mkosi-install.addon.efi` on the medium's ESP, so every UKI that systemd-boot starts from the medium boots in install mode, whichever entry is the default.
 
 The medium is a disk image for `dd` or [`mkosi burn`](https://github.com/systemd/mkosi/blob/main/mkosi/resources/man/mkosi.1.md); its output group `raw_image` matches `mkosi_image`.
 It returns its own partition metadata, because the appended partition changes the image's, and no `MkosiImageInfo`, so that a medium cannot be passed where a release is expected.
 
 `installer_medium` follows the signing-variant rules of [image versions](../sysupdate-ab.md#versions-derived-from-the-inputs): an image that declares signing material must be passed as the `secure_boot_signed_image` that signs it as declared, and an unsigned image must not declare any.
+An unsigned image takes the unsigned addon, and a `secure_boot_signed_image` takes the addon signed with the certificate that signed its UKI, which the `certificate_source` of both signed binaries shows.
 The medium does not change the bytes that reach the target, which are the image's partitions and its ESP as built, so it does not change the release's version; the installer script that ships in the image is a build input and is covered like any other.
 
 ## Selecting the target disk
@@ -103,9 +118,9 @@ The medium does not change the bytes that reach the target, which are the image'
    `systemd-repart --empty=require` alone only checks for a partition table and would overwrite a file system written directly onto the disk.
 4. With `target_devpaths`, the target is the candidate whose `DEVPATH` matches a pattern.
    Without them, it is the only empty candidate.
-5. If that gives exactly one disk, the installation continues unattended: onto an empty disk in the "Install" profile, onto any disk in the erasing profile, and in the "Install" profile it stops with `INSTALLER_TARGET_NOT_EMPTY` before writing to a disk that is not empty.
+5. If that gives exactly one disk, the installation continues unattended: onto an empty disk with `rules_mkosi.install=require`, onto any disk with `rules_mkosi.install=force`, and with `rules_mkosi.install=require` it stops with `INSTALLER_TARGET_NOT_EMPTY` before writing to a disk that is not empty.
    If it gives none or several, the installer lists every candidate with its size, model, serial number, `DEVPATH` and whether it is empty on the console and on the serial console, and the operator types the kernel name of the target.
-   Choosing a disk that is not empty in the "Install" profile also needs `erase <name>` typed, which switches this installation to `--empty=force`.
+   Choosing a disk that is not empty with `rules_mkosi.install=require` also needs `erase <name>` typed, which switches this installation to `--empty=force`.
 
 The prompt is the only interactive step; a medium whose selector matches exactly one disk never waits for input.
 
@@ -177,8 +192,8 @@ The UKI of a Debian 13 release with mkosi's default initrd is about 140 MB, too 
 
 1. UKI profiles in release images: validation, per-profile metadata and roothash checks, signing.
 2. Boot tests: extra blank disks at declared PCI addresses, USB media, and a second boot from a disk that the first boot wrote.
-3. `installer_medium` with the pristine ESP, the selector file and the boot menu default, with artifact tests of its partition table and ESP.
-4. `self_installing` with the profiles and the unattended installer, and `qemu_ovmf_install_test` in the root module and `e2e/smoke`.
+3. `installer_addon` and `installer_medium` with the pristine ESP, the selector file and the addon, with artifact tests of its partition table and ESP.
+4. `self_installing` with the unattended installer, and `qemu_ovmf_install_test` in the root module and `e2e/smoke`.
 5. The console prompt and `expect_prompt`.
 6. User documentation and a hardware qualification record of a physical installation.
 
@@ -192,7 +207,8 @@ The UKI of a Debian 13 release with mkosi's default initrd is about 140 MB, too 
 ## Risks to verify during implementation
 
 - `systemd.volatile=overlay` on a dm-verity root in the Debian 13 initrd, and that masking `systemd-repart.service` in the initrd and the root is enough to keep every write off the medium.
-- systemd-boot 257's entry IDs for UKI profiles (`<file name>@<profile ID>`) and the `default` pattern across repeated boots of the medium.
+- ~~systemd-boot 257's entry IDs for UKI profiles (`<file name>@<profile ID>`) and the `default` pattern across repeated boots of the medium.~~
+  Resolved: Debian 13's systemd-boot cannot select a profile of a boot-counted UKI, so install mode is an addon instead of a profile, as the rejected alternatives describe; `installer_medium_boot_test` checks that the medium's kernel command line ends with the addon's.
 - systemd-repart 257 reproduces the type, UUID, label, size and every GPT attribute bit of each copied partition from the generated definitions.
 - A target booted while the medium is still attached finds two partitions with each UUID; record which one the initrd picks, and fail the boot test if it can be the medium's.
 - Firmware that keeps a stale boot entry of a previous operating system on the target falls back to the removable-media path.

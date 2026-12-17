@@ -39,6 +39,7 @@ load(
     "unsupported_version_test",
 )
 load(":extra_packages_test.bzl", "extra_packages_test_suite")
+load(":installer_medium_test.bzl", "installer_medium_field_file", "installer_medium_test_suite")
 load(":mkosi_base_test.bzl", "mkosi_base_test_suite")
 load(
     ":mkosi_image_test.bzl",
@@ -396,6 +397,10 @@ behavior_targets(
         ":image_version_test",
         ":input_version_artifact_test",
         ":input_version_test",
+        ":installer_medium_analysis_tests",
+        ":installer_medium_artifact_test",
+        ":installer_medium_boot_test",
+        ":installer_medium_unit_test",
         ":immutable_release_provider_test",
         ":mkosi_base_analysis_tests",
         ":mkosi_contract_test",
@@ -762,13 +767,115 @@ devicetrees_test_suite(name = "devicetrees_analysis_tests")
 
 uki_profiles_test_suite(name = "uki_profiles_analysis_tests")
 
+installer_medium_test_suite(name = "installer_medium_analysis_tests")
+
+py_test(
+    name = "installer_medium_unit_test",
+    srcs = [
+        "installer_medium_unit_test.py",
+        "partition_metadata_test.py",
+        "pe_fixture.py",
+        "//mkosi/private:efi_auth.py",
+        "//mkosi/private:esp_files.py",
+        "//mkosi/private:file_hashing.py",
+        "//mkosi/private:gpt_partitions.py",
+        "//mkosi/private:installer_addon.py",
+        "//mkosi/private:installer_medium.py",
+        "//mkosi/private:launcher_tool.py",
+        "//mkosi/private:partition_metadata.py",
+        "//mkosi/private:secure_boot.py",
+        "//mkosi/private:sibling_loader.py",
+    ],
+    main = "installer_medium_unit_test.py",
+)
+
+[
+    installer_medium_field_file(
+        name = "{}_{}".format(medium, field),
+        field = field,
+        medium = ":" + medium,
+    )
+    for medium in ("installer_medium", "installer_medium_secure_boot")
+    for field in ("addon", "partition_metadata", "raw_image")
+]
+
+[
+    image_field_file(
+        name = "installer_medium_secure_boot_release_" + field,
+        field = field,
+        image = ":installer_medium_secure_boot_release",
+    )
+    for field in ("partition_metadata", "raw_image")
+]
+
+_INSTALLER_MEDIUM_ARTIFACTS = [
+    ":installer_medium_raw_image",
+    ":installer_medium_partition_metadata",
+    ":installer_medium_addon",
+    ":uki_profiles_release_raw_image",
+    ":uki_profiles_release_partition_metadata",
+    ":installer_medium_secure_boot_raw_image",
+    ":installer_medium_secure_boot_partition_metadata",
+    ":installer_medium_secure_boot_addon",
+    ":installer_medium_secure_boot_release_raw_image",
+    ":installer_medium_secure_boot_release_partition_metadata",
+    ":installer_addon_again",
+    ":installer_addon_erase",
+]
+
+# Checks the media of the unsigned and the Secure Boot signed release against the images that they derive from, and
+# the addons of both install modes.
+py_test(
+    name = "installer_medium_artifact_test",
+    srcs = [
+        "installer_medium_artifact_test.py",
+        "runfile_paths.py",
+        "//mkosi/private:efi_auth.py",
+        "//mkosi/private:esp_files.py",
+        "//mkosi/private:file_hashing.py",
+        "//mkosi/private:gpt_partitions.py",
+        "//mkosi/private:installer_addon.py",
+        "//mkosi/private:launcher_tool.py",
+        "//mkosi/private:partition_metadata.py",
+        "//mkosi/private:secure_boot.py",
+        "//mkosi/private:sibling_loader.py",
+    ],
+    args = ["$(rootpath {})".format(target) for target in _INSTALLER_MEDIUM_ARTIFACTS],
+    data = _INSTALLER_MEDIUM_ARTIFACTS,
+    main = "installer_medium_artifact_test.py",
+    deps = [
+        "//mkosi:esp_manifest_lib",
+        "@rules_python//python/runfiles",
+    ],
+)
+
+# Boots the unsigned medium: systemd-stub appends the command line of the medium's install addon to that of the UKI,
+# which the kernel prints. The installer itself is not part of the release, so the test stops there.
+qemu_ovmf_boot_test(
+    name = "installer_medium_boot_test",
+    image = ":installer_medium",
+    machine_args = [
+        "-machine",
+        "q35",
+        "-m",
+        "2048M",
+    ],
+    progress_markers = ["Command line: roothash="],
+    readiness_marker = (
+        "rules_mkosi.install=require systemd.volatile=overlay rd.systemd.mask=systemd-repart.service " +
+        "systemd.mask=systemd-repart.service systemd.mask=systemd-bless-boot.service " +
+        "systemd.unit=rules-mkosi-install.target"
+    ),
+    stop_after_readiness = True,
+)
+
 [
     image_field_file(
         name = "uki_profiles_release_" + field,
         field = field,
         image = ":uki_profiles_release",
     )
-    for field in ("raw_image", "root_hash", "uki", "uki_metadata")
+    for field in ("partition_metadata", "raw_image", "root_hash", "uki", "uki_metadata")
 ]
 
 raw_image_file(
