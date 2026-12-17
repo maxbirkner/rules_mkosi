@@ -1,6 +1,6 @@
 # Design: self-installing images
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-16
 - **Issue:** [#265](https://github.com/maxbirkner/rules_mkosi/issues/265)
 
