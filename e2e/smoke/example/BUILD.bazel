@@ -30,6 +30,16 @@ mkosi_config_tree(
     name = "partitions",
     srcs = glob(["mkosi.repart/*.conf"]),
     strip_prefix = "mkosi.repart",
+    visibility = [
+        "//:__pkg__",
+        "//hardware_test:__pkg__",
+    ],
+)
+
+# The hardware-test medium builds this release with another kernel command line.
+exports_files(
+    ["mkosi.conf"],
+    visibility = ["//hardware_test:__pkg__"],
 )
 
 mkosi_config_tree(

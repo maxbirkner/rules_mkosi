@@ -1,0 +1,56 @@
+load("@rules_mkosi//mkosi:defs.bzl", "installer_addon", "installer_medium", "mkosi_config_tree", "mkosi_image")
+load("//:public_api_test.bzl", "installer_medium_public_api_test")
+
+# TEST ONLY, never for production: a medium that a maintainer writes to a USB drive and boots on a spare UEFI laptop
+# with Secure Boot disabled, to install the example release by hand; see docs/installation-media.md. Its release logs
+# in root on tty1 without a password and stays up instead of powering off.
+#
+# The image and the medium are `manual`, so that the consumer suite only analyzes them: CI runners lack the disk
+# space for another release image and medium. Build the medium with
+# `bazel build //hardware_test:hardware_test_installer --output_groups=raw_image`.
+
+mkosi_config_tree(
+    name = "config",
+    srcs = [
+        "mkosi.conf.d/50-hardware-test.conf",
+        "//example:mkosi.conf",
+    ],
+    tags = ["manual"],
+    trees = {"mkosi.repart": "//example:partitions"},
+)
+
+mkosi_image(
+    name = "hardware_test_os",
+    config_tree = ":config",
+    debian_snapshot = "@example_debian//:repository",
+    image_id = "example-os-hw-test",
+    image_version = "1",
+    mode = "release",
+    release_seed = "00000000-0000-4000-8000-000000000024",
+    release_source_date_epoch = 1755129600,
+    self_installing = True,
+    tags = ["manual"],
+    unified_kernel_image = "unsigned",
+    verity = "hash",
+)
+
+installer_addon(
+    name = "install",
+    tags = ["manual"],
+)
+
+# Without target_devpaths, the installer installs onto the only empty disk, and otherwise lists the laptop's disks
+# and asks for the target on the screen and the serial console.
+installer_medium(
+    name = "hardware_test_installer",
+    addon = ":install",
+    image = ":hardware_test_os",
+    tags = ["manual"],
+)
+
+installer_medium_public_api_test(
+    name = "hardware_test_installer_public_provider_test",
+    addon = ":install",
+    image = ":hardware_test_os",
+    target_under_test = ":hardware_test_installer",
+)

@@ -151,7 +151,7 @@ The [API reference](docs/api/defs.md), generated with Stardoc, documents every a
 | `secure_boot_signing_request`, `secure_boot_import_response` | Offline signing of UKIs and ESP boot binaries such as systemd-boot; see [Secure Boot](docs/secure-boot.md). |
 | `secure_boot_signing_manifest` | Lists signing requests for an external signer such as the reference `@rules_mkosi//mkosi:secure_boot_signer`; see [signing in CI](docs/secure-boot.md#signing-in-ci). |
 | `secure_boot_signed_image` | Disk image with signed boot binaries and Secure Boot key auto-enrollment; see [Secure Boot](docs/secure-boot.md#signed-disk-images-and-key-auto-enrollment). |
-| `installer_addon`, `installer_medium` | Install-mode addon and installation medium for a USB drive, derived from a release image; see [installation media](#installation-media). Return `InstallerAddonInfo` and `InstallerMediumInfo`. |
+| `installer_addon`, `installer_medium` | Install-mode addon and installation medium for a USB drive, derived from a release image; see [installation media](docs/installation-media.md). Return `InstallerAddonInfo` and `InstallerMediumInfo`. |
 | `managed_python_test` | Runs a Python test on rules_mkosi's managed interpreter with an empty `PATH`. |
 | `MkosiToolchainInfo`, `MkosiQemuToolchainInfo`, `DebianToolsInfo`, `DebianSnapshotInfo` | Toolchain and snapshot providers for advanced integrations. |
 
@@ -341,7 +341,7 @@ In install mode, the release's installer finds the disk that the medium selects,
 It writes only to an empty disk unless the addon erases; units that must not run while installing add `ConditionKernelCommandLine=!rules_mkosi.install`.
 If the selector, or without one emptiness, gives no disk or several, it lists the candidate disks on every active console and asks for the target's kernel name there, so add `console=tty0` to the kernel command line to answer with a screen and keyboard besides the serial console; a disk that is not empty chosen there also needs `erase <name>`, even if the addon erases.
 When it cannot install, for example after `abort` or 10 minutes without an answer, it prints a `rules_mkosi: install failed: <CODE>: <reason>` line on the consoles and powers off.
-[Self-installing images](docs/design/0006-self-installing-images.md) describes the installer and its error codes.
+[Installation media](docs/installation-media.md) describes how to choose `target_devpaths`, write a medium to a USB drive and answer the installer, and [self-installing images](docs/design/0006-self-installing-images.md) the installer's design.
 
 `qemu_ovmf_install_test` boots a medium as a USB drive with blank target disks behind PCI Express root ports in declared slots, checks that the expected disk holds the release and the other disks and the medium are unchanged, and boots the installed disk:
 
@@ -730,6 +730,7 @@ For a bootstrap platform without the musl constraint, the first registered C/C++
 - [Release example](e2e/smoke/example/README.md)
 - [A/B updates and two-stage releases](docs/sysupdate-ab.md)
 - [Secure Boot and offline signing](docs/secure-boot.md)
+- [Installation media](docs/installation-media.md) and [testing an installation by hand](docs/manual-install-test.md)
 - [Behavior catalog](docs/behavior-matrix.md)
 - [Physical hardware qualification](docs/hardware-qualification.md)
 - [Design records](docs/design/README.md)

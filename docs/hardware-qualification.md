@@ -80,6 +80,7 @@ The [result schema](#evidence) enforces these requirements for a `passed` outcom
 | `secure-boot-state` | `uefi` | `bootctl status` reports the state that the run expects. |
 | `secure-boot-enrollment` | `setup-mode` | The console shows `Custom Secure Boot keys successfully enrolled`, and the next boot reports Secure Boot `enabled (user)`. |
 | `secure-boot-enforcement` | `setup-mode`, `custom-keys`, `microsoft-factory-keys` | `setup-mode`, `custom-keys`: release N+3 with an unsigned UKI is refused, systemd-boot logs `Error loading …: Access denied`, and N+1 boots after one reset, as in [refused releases](secure-boot.md#releases-that-the-firmware-refuses). `microsoft-factory-keys`: the firmware refuses the custom-signed systemd-boot itself and shows its Secure Boot violation screen; attach a photo. |
+| `install-from-usb` | `uefi-removable-usb` | An [installation medium](installation-media.md) without `target_devpaths`, written to a USB drive, boots from the removable-media path. The target disk holds another operating system that has a firmware boot entry, so the installer lists the disks and asks; after the target's kernel name and `erase <name>`, it prints `rules_mkosi: installed …` and powers off. With the medium removed, the target boots without a manually created boot entry, `bootctl status` and `findmnt -no SOURCE,OPTIONS /` show the installed release, and `lsblk -o NAME,SIZE,PTUUID,PARTUUID,FSTYPE` shows every other disk as before the installation. |
 | `option-rom` | `uefi-modern-desktop` in `setup-mode` or `custom-keys` | Display and network of the plug-in card work with Secure Boot enforced. |
 
 <!-- END GENERATED checks -->
@@ -120,10 +121,26 @@ Only physical gates cover vendor firmware (boot entries, removable-media fallbac
 7. Check the image with `sha256sum`, write it with `dd if=<image> of=/dev/<disk> bs=4M conv=fsync`, and read the device back to the image's size to check the digest again.
 8. Boot, capture the serial console or record the display, run the [checks](#checks), and save their output to `logs/`.
 
+### Installing from a USB drive
+
+`uefi-removable-usb` also requires `install-from-usb`, because an [installation medium](installation-media.md) relies on exactly what the class qualifies: firmware that starts a USB drive from its removable-media path.
+Its one Secure Boot state, `disabled`, matches an unsigned medium.
+Other classes boot an image written to their own disk, and a signed medium in their Secure Boot states is not tested in QEMU yet ([#292](https://github.com/maxbirkner/rules_mkosi/issues/292)), so they do not require it.
+
+1. Build image N with `self_installing = True` and the `systemd-repart` and `udev` packages, and an `installer_medium` of it without `target_devpaths`; record the SHA-256 of its `raw_image` as `installer_medium_sha256`.
+2. Install another operating system onto the target disk, so that the disk is not empty and the firmware has a boot entry for it, and attach a photo of the firmware's boot menu that shows the entry.
+   Leave no other empty internal disk, or the installer would install onto it without asking.
+3. After the class's other checks, still booted from image N on the USB drive, save `lsblk -o NAME,SIZE,PTUUID,PARTUUID,FSTYPE` to `logs/`.
+4. Write the medium to the USB drive and check its digest as in step 7, boot it, and photograph the list of disks and the prompt.
+   Type the target's kernel name and `erase <name>`, and wait for `rules_mkosi: installed …` and the power-off.
+5. Remove the USB drive, boot, and save `bootctl status`, `findmnt -no SOURCE,OPTIONS /` and `lsblk -o NAME,SIZE,PTUUID,PARTUUID,FSTYPE` to `logs/`.
+
+[Testing an installation by hand](manual-install-test.md) walks through the same steps with a test medium, without a qualification record.
+
 ## Evidence
 
 Each run produces one directory with a result record `result.json` and a `logs/` directory.
-The record follows [`hardware-qualification-result.schema.json`](hardware-qualification-result.schema.json) and binds the run to immutable digests: the rules_mkosi commit, the reproducibility manifest, the written image, signed binaries, and update payloads.
+The record follows [`hardware-qualification-result.schema.json`](hardware-qualification-result.schema.json) and binds the run to immutable digests: the rules_mkosi commit, the reproducibility manifest, the written image, the installation medium of a passed `install-from-usb` check, signed binaries, and update payloads.
 Qualification precedes tagging, so `archive_sha256` is optional; the sign-off binds the tag's commit to the release archive.
 `checks` maps each check ID to its status, so a check appears at most once; every passed or failed check references at least one log by path and SHA-256.
 Remove serial numbers, MAC addresses, and network credentials from logs before hashing them.
@@ -268,6 +285,7 @@ Every failed check names one category and one attribution.
 | --- | --- |
 | `provisioning` | Digest mismatch, incomplete write, wrong artifact. |
 | `firmware-boot` | No boot entry, removable-media path ignored, CSM cannot boot the disk. |
+| `installer` | The medium does not install, installs onto another disk than the chosen one, or changes another disk. |
 | `secure-boot` | Enrollment refused, signed binary refused, unsigned binary started, option ROM blocked. |
 | `boot-loader` | systemd-boot or GRUB fails, wrong entry, boot counting ignored. |
 | `kernel-initrd` | Panic, missing storage or display driver, root device not found. |

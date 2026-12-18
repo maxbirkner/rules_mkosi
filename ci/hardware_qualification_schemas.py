@@ -189,12 +189,15 @@ ENFORCING_STATES = ("setup-mode", "custom-keys")
 AUTO_ENROLL_KEYS = ("PK.auth", "KEK.auth", "db.auth")
 # The only checks that a factory-keys run can perform, because nothing else boots.
 FACTORY_KEY_CHECKS = ("artifact-digest", "identity", "secure-boot-enforcement")
+# The check of an installation from a USB drive, which binds the run to the written installation medium.
+INSTALL_CHECK = "install-from-usb"
 
 
 @dataclasses.dataclass(frozen=True)
 class Check:
     id: str
-    # always, uefi, network, console, states (`values` are states), or class-states (`values` are class, *states).
+    # always, uefi, network, console, states (`values` are states), classes (`values` are classes), or class-states
+    # (`values` are class, *states).
     when: str
     passes: str
     values: tuple[str, ...] = ()
@@ -288,6 +291,17 @@ CHECKS = (
         SIGNED_STATES,
     ),
     Check(
+        INSTALL_CHECK,
+        "classes",
+        "An [installation medium](installation-media.md) without `target_devpaths`, written to a USB drive, boots "
+        "from the removable-media path. The target disk holds another operating system that has a firmware boot "
+        "entry, so the installer lists the disks and asks; after the target's kernel name and `erase <name>`, it "
+        "prints `rules_mkosi: installed …` and powers off. With the medium removed, the target boots without a "
+        "manually created boot entry, `bootctl status` and `findmnt -no SOURCE,OPTIONS /` show the installed "
+        "release, and `lsblk -o NAME,SIZE,PTUUID,PARTUUID,FSTYPE` shows every other disk as before the installation.",
+        ("uefi-removable-usb",),
+    ),
+    Check(
         "option-rom",
         "class-states",
         "Display and network of the plug-in card work with Secure Boot enforced.",
@@ -299,6 +313,7 @@ CHECK_IDS = tuple(check.id for check in CHECKS)
 JSON = dict[str, Any]
 SHA256: JSON = {"$ref": "#/$defs/sha256"}
 NONEMPTY: JSON = {"$ref": "#/$defs/nonempty_string"}
+PASSED: JSON = {"$ref": "#/$defs/passed_check"}
 
 
 def checks_when(when: str) -> list[str]:
@@ -319,6 +334,7 @@ def required_checks(hardware_class: HardwareClass, state: str) -> list[str]:
             or (check.when == "uefi" and hardware_class.tier == "uefi")
             or (check.when in ("network", "console") and check.id in dimensions)
             or (check.when == "states" and state in check.values)
+            or (check.when == "classes" and hardware_class.name in check.values)
             or (check.when == "class-states" and hardware_class.name == check.values[0] and state in check.values[1:])
         ):
             required.append(check.id)
@@ -364,7 +380,7 @@ def when(**conditions: Iterable[str]) -> JSON:
 
 def passed_checks(ids: Iterable[str]) -> JSON:
     ids = list(ids)
-    passed = {check: {"$ref": "#/$defs/passed_check"} for check in ids}
+    passed = {check: PASSED for check in ids}
     return {"properties": {"checks": {"required": ids, "properties": passed}}}
 
 
@@ -421,6 +437,13 @@ def signed_image_rules() -> list[JSON]:
     ]
 
 
+def installer_medium_rules() -> list[JSON]:
+    """Requires the digest of the written installation medium when an installation from it passed."""
+    installed = {"properties": {"checks": {"required": [INSTALL_CHECK], "properties": {INSTALL_CHECK: PASSED}}}}
+    medium = {"required": ["installer_medium_sha256"]}
+    return [{"if": installed, "then": {"properties": {"subject": {"properties": {"image": medium}}}}}]
+
+
 def passed_rules() -> list[JSON]:
     """Requires every check that the tier, class, and Secure Boot state demand for a passed outcome."""
     not_failed = {"additionalProperties": {"properties": {"status": {"enum": ["passed", "not-applicable"]}}}}
@@ -438,6 +461,9 @@ def passed_rules() -> list[JSON]:
         if check.when == "states":
             states = [state for state in check.values if state != FACTORY_KEYS]
             rules.append({"if": when(outcome=["passed"], secure_boot=states), "then": passed_checks([check.id])})
+        elif check.when == "classes":
+            condition = when(outcome=["passed"], not_secure_boot=[FACTORY_KEYS], **{"class": check.values})
+            rules.append({"if": condition, "then": passed_checks([check.id])})
         elif check.when == "class-states":
             condition = when(outcome=["passed"], secure_boot=check.values[1:], **{"class": [check.values[0]]})
             rules.append({"if": condition, "then": passed_checks([check.id])})
@@ -473,6 +499,7 @@ def subject_schema() -> JSON:
             "reproducibility_manifest_sha256": SHA256,
             "canonical_sha256": SHA256,
             "written_sha256": SHA256,
+            "installer_medium_sha256": SHA256,
             "signed_image_record_sha256": SHA256,
             "signed_binaries": array(signed_binary),
             "auto_enroll_keys": array(key),
@@ -560,6 +587,7 @@ def check_schema() -> JSON:
 FAILURE_CATEGORIES = (
     "provisioning",
     "firmware-boot",
+    "installer",
     "secure-boot",
     "boot-loader",
     "kernel-initrd",
@@ -624,7 +652,7 @@ def result_schema() -> JSON:
         },
         "outcome": {"enum": ["passed", "failed", "invalid"]},
     }
-    rules = class_rules() + signed_image_rules() + passed_rules() + outcome_rules()
+    rules = class_rules() + signed_image_rules() + installer_medium_rules() + passed_rules() + outcome_rules()
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": SCHEMA_BASE + RESULT_SCHEMA,
@@ -763,7 +791,7 @@ def required_when(check: Check) -> str:
         return NETWORKS[check.values[0]][0] + " network"
     if check.when == "console":
         return CONSOLES[check.values[0]][0] + " console"
-    if check.when == "states":
+    if check.when in ("states", "classes"):
         return code(check.values)
     return f"`{check.values[0]}` in " + " or ".join(f"`{state}`" for state in check.values[1:])
 

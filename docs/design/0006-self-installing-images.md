@@ -65,7 +65,7 @@ The common arguments are `systemd.volatile=overlay`, `rd.systemd.mask=systemd-re
 They keep the medium unchanged: the root stays read-only under a tmpfs overlay, systemd-repart creates no state partition on the medium, and the medium's boot entry is not blessed.
 
 The installer itself is a POSIX shell script that uses only tools that a self-installing image must contain: `systemd-repart`, `udevadm`, `lsblk`, `wipefs`, `mount` and coreutils, so a Debian image needs the `systemd-repart` and `udev` packages besides the essential ones.
-Analysis cannot see the image's packages, so the boot test of every self-installing image checks them, and the script fails with `INSTALLER_TOOL_MISSING` before it touches a disk.
+Analysis cannot see the image's packages, so a `qemu_ovmf_install_test` of the medium checks them, and the script fails with `INSTALLER_TOOL_MISSING` before it touches a disk.
 
 `rules-mkosi-install.service` runs only with `rules_mkosi.install=` on the kernel command line.
 It is a `Type=exec` service, so its start job ends once the installer runs, and systemd does not print `Job ... running` status lines on the console over the prompt while the installer waits for an answer.
@@ -89,7 +89,7 @@ When it cannot, it prints one `rules_mkosi: install failed: <CODE>: <reason>` li
 | `INSTALLER_VERIFY_FAILED` | A copied partition is missing on the target or differs from its source. |
 
 Consumer units that must not run while installing, for example a first-boot TPM enrollment or a unit that formats a data disk, add `ConditionKernelCommandLine=!rules_mkosi.install`.
-The documentation lists this contract next to the addon.
+[Installation media](../installation-media.md#units-that-must-not-run-while-installing) lists this contract for users.
 
 The addon is a PE/COFF binary with a `.cmdline` section and no kernel.
 `secure_boot_signing_request(image = <the installer_addon>)` requests its signature like that of a UKI, with the addon's ESP path on the medium, and `secure_boot_import_response` imports it.
@@ -232,7 +232,8 @@ At the prompt, it installs onto the second of two empty disks without a selector
 `installer_selector_test` tests the parsing of hand-edited selectors and `installer_prompt_test` the prompt's consoles and confirmations on the host; `e2e/smoke` installs its example release (`//example:example_os_install_test`) and aborts at the prompt of the same medium when no disk matches its selector (`//example:example_os_prompt_test`).
 `secure_boot = True` will run both phases with the Secure Boot-capable OVMF in setup mode, so that the keys that the medium enrolls are the ones that the target boots with; it waits for the enrollment hang of [#292](https://github.com/maxbirkner/rules_mkosi/issues/292).
 
-Physical hardware is qualified with the existing `uefi-removable-usb` class of the [hardware qualification](../hardware-qualification.md) procedure.
+Physical hardware is qualified with the `install-from-usb` check of the existing `uefi-removable-usb` class of the [hardware qualification](../hardware-qualification.md#installing-from-a-usb-drive) procedure.
+A test-only medium in `e2e/smoke/hardware_test` lets a maintainer [try the flow on a laptop](../manual-install-test.md).
 
 ### Phases, USB media and target disks
 
@@ -272,7 +273,7 @@ The UKI of a Debian 13 release with mkosi's default initrd is about 140 MB, too 
 3. `installer_addon` and `installer_medium` with the pristine ESP, the selector file and the addon, with artifact tests of its partition table and ESP.
 4. `self_installing` with the unattended installer, and `qemu_ovmf_install_test` in the root module and `e2e/smoke`.
 5. The console prompt and `expect_prompt`.
-6. User documentation and a hardware qualification record of a physical installation.
+6. [User documentation](../installation-media.md) and a hardware qualification record of a physical installation.
 
 ## Out of scope
 

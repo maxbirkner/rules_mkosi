@@ -130,6 +130,8 @@ def minimal_result(hardware_class: schemas.HardwareClass, state: str) -> dict[st
     if state in schemas.SIGNED_STATES:
         image["signed_binaries"] = [{"esp_path": "", "sha256": "3" * 64}]
         image["signed_image_record_sha256"] = "4" * 64
+    if schemas.INSTALL_CHECK in schemas.required_checks(hardware_class, state):
+        image["installer_medium_sha256"] = "9" * 64
     if state == "setup-mode":
         image["auto_enroll_keys"] = [{"name": key, "sha256": "5" * 64} for key in schemas.AUTO_ENROLL_KEYS]
     payloads = schemas.expected_payloads(hardware_class, state)
@@ -280,6 +282,16 @@ class ResultSchemaTest(unittest.TestCase):
         record["outcome"] = "invalid"
         self.assert_invalid(record)
         failure["attribution"] = "procedure"
+        self.assert_valid(record)
+
+    def test_installation_from_usb_needs_the_medium_digest(self) -> None:
+        removable = next(c for c in schemas.CLASSES if c.name == "uefi-removable-usb")
+        record = minimal_result(removable, "disabled")
+        del record["subject"]["image"]["installer_medium_sha256"]
+        self.assert_invalid(record)
+        failure = {"category": "installer", "attribution": "rules-mkosi", "summary": "x"}
+        record["checks"][schemas.INSTALL_CHECK] = {"status": "failed", "logs": LOG, "failure": failure}
+        record["outcome"] = "failed"
         self.assert_valid(record)
 
     def test_enforcing_states_need_a_refused_update(self) -> None:
