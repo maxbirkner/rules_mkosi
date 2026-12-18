@@ -88,6 +88,8 @@ sets manifest = True, or None.""",
         "root_hash": "File with the lowercase hex dm-verity root hash when verity = \"hash\", or None.",
         "root_hash_image": "Split dm-verity hash partition when verity = \"hash\", or None.",
         "root_image": "Split root filesystem partition when verity = \"hash\", or None.",
+        "self_installing": """Whether the image contains the installer that an installation medium of it starts, from
+mkosi_image's self_installing.""",
         "uki": "The unsigned Unified Kernel Image when unified_kernel_image = \"unsigned\", or None.",
         "uki_metadata": "Normalized JSON metadata of the UKI's PE sections, UKI profiles and device trees, or None.",
         "verity_metadata": "Normalized JSON linking the root and hash partitions to root_hash, or None.",
@@ -333,6 +335,9 @@ def _output_modes(ctx):
         fail("UKI and dm-verity outputs are only supported in release mode")
     if verity and not uki:
         fail("verity='hash' requires unified_kernel_image='unsigned' so the root hash is linked into the UKI")
+    if ctx.attr.self_installing and not verity:
+        fail("self_installing requires verity = \"hash\": the installer finds the release's root and verity " +
+             "partitions by the UUIDs that systemd-repart derives from the UKI's roothash=")
     return struct(mode = ctx.attr.mode, release_mode = release_mode, firmware = firmware, uki = uki, verity = verity)
 
 def _validate_base(ctx, modes):
@@ -499,7 +504,11 @@ def _image_settings(ctx):
         config = config,
         config_info = config_info,
         source_trees = {destination: target[MkosiSourceTreeInfo] for destination, target in ctx.attr.source_trees.items()},
-        rootfs_payloads = [target[MkosiRootfsPayloadInfo] for target in ctx.attr.rootfs_payloads],
+        rootfs_payloads = [
+            target[MkosiRootfsPayloadInfo]
+            for target in ctx.attr.rootfs_payloads + (ctx.attr._installer if ctx.attr.self_installing else [])
+        ],
+        self_installing = ctx.attr.self_installing,
     )
 
 def _declare_file(ctx, suffix, enabled = True):
@@ -702,6 +711,7 @@ def _image_providers(settings, outputs):
             image_version_file = settings.image_version_file,
             input_digest = settings.input_digest,
             image = outputs.raw_image,
+            self_installing = settings.self_installing,
             **(artifacts | declarations)
         ),
         OutputGroupInfo(
@@ -849,6 +859,18 @@ mode unless base is set.""",
             providers = [MkosiRootfsPayloadInfo],
             doc = "mkosi_rootfs_payload targets installed into the image root through mkosi.extra.",
         ),
+        "self_installing": attr.bool(
+            doc = """Add the installer that an installer_medium of this image starts to the image root, as rootfs
+payloads: `/usr/libexec/rules-mkosi-install`, `rules-mkosi-install.service`, `rules-mkosi-install.target` and a
+drop-in that skips systemd-firstboot.service in install mode, all below `/usr`.
+
+Requires verity = "hash". The service runs only when the kernel command line has `rules_mkosi.install=`, which the
+medium's installer_addon adds, so the installed release never runs it. The installer copies the release from the
+medium onto the target disk that the medium selects with systemd-repart and powers off; see
+docs/design/0006-self-installing-images.md. It needs `systemd-repart`, `udev`, util-linux and the essential packages
+in the image and fails with INSTALLER_TOOL_MISSING before it writes to a disk if a tool is missing. A rootfs payload
+at one of its paths, or at a directory that contains one, fails the build.""",
+        ),
         "source_trees": attr.string_keyed_label_dict(
             allow_files = True,
             providers = [MkosiSourceTreeInfo],
@@ -902,6 +924,15 @@ a separate mkosi_image for each differently signed or unsigned variant.
 The image's own raw_image and unsigned UKI cannot be checked; do not ship them from an image that declares signing
 material.
 """,
+        ),
+        "_installer": attr.label_list(
+            default = [
+                "//mkosi/private:installer_firstboot",
+                "//mkosi/private:installer_script",
+                "//mkosi/private:installer_service",
+                "//mkosi/private:installer_target",
+            ],
+            providers = [MkosiRootfsPayloadInfo],
         ),
         "_write_bios_repart": attr.label(
             cfg = "exec",

@@ -1,0 +1,7 @@
+[Unit]
+Description=Installation of the release onto a disk
+Documentation=https://github.com/maxbirkner/rules_mkosi/blob/main/docs/design/0006-self-installing-images.md
+Requires=basic.target
+After=basic.target
+Wants=rules-mkosi-install.service
+AllowIsolate=yes

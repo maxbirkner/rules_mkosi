@@ -279,6 +279,11 @@ def _list_attribute_failures():
             "may contain only letters, digits and the characters /:._-+!,@~=*?[]^",
         ),
         (
+            "wildcard_bus_devpath",
+            {"target_devpaths": ["/devices/*/0000:00:06.0/*"]},
+            "target_devpaths pattern \"/devices/*/0000:00:06.0/*\" must name a bus below /devices/ without wildcards",
+        ),
+        (
             "duplicate_devpath",
             {"target_devpaths": _TARGET_DEVPATHS[:1] * 2},
             "target_devpaths lists \"/devices/pci0000:00/0000:00:06.0/*\" more than once",

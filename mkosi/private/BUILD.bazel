@@ -4,6 +4,7 @@ load("//mkosi:toolchain.bzl", "managed_python_tool")
 load("//mkosi:versions.bzl", "DEFAULT_PYTHON_VERSION")
 load("//mkosi/tests:runfiles_sh_test.bzl", "runfiles_sh_test")
 load(":c_options.bzl", "C_WARNINGS")
+load(":mkosi_image.bzl", "mkosi_rootfs_payload")
 
 package(default_visibility = ["//visibility:private"])
 
@@ -43,6 +44,7 @@ exports_files([
     "installer_addon.py",
     "installer_medium.bzl",
     "installer_medium.py",
+    "installer/rules-mkosi-install",
     "launcher_tool.py",
     "sibling_loader.py",
     "image_identity.bzl",
@@ -68,6 +70,33 @@ exports_files([
     "debian_snapshot.py",
     "extra_packages.py",
 ])
+
+# The installer that mkosi_image(self_installing = True) adds to the image root.
+[
+    mkosi_rootfs_payload(
+        name = "installer_" + name,
+        src = "installer/" + src,
+        destination = destination,
+        executable_paths = executable_paths,
+        visibility = ["//visibility:public"],
+    )
+    for name, src, destination, executable_paths in (
+        (
+            "script",
+            "rules-mkosi-install",
+            "/usr/libexec/rules-mkosi-install",
+            [""],
+        ),
+        ("service", "rules-mkosi-install.service", "/usr/lib/systemd/system/rules-mkosi-install.service", []),
+        ("target", "rules-mkosi-install.target", "/usr/lib/systemd/system/rules-mkosi-install.target", []),
+        (
+            "firstboot",
+            "systemd-firstboot.conf",
+            "/usr/lib/systemd/system/systemd-firstboot.service.d/rules-mkosi-install.conf",
+            [],
+        ),
+    )
+]
 
 # Modules that run_mkosi.py loads from its own directory.
 filegroup(

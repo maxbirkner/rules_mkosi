@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import IO, Any, NoReturn
 from unittest import mock
 
-from mkosi.private import boot_test
+from mkosi.private import boot_test, gpt_partitions, partition_metadata
 from mkosi.tests import partition_metadata_test
 
 
@@ -949,12 +949,16 @@ class BootLifecycleTest(unittest.TestCase):
         target_disks: Iterable[boot_test._TargetDisk],
         guest: Callable[[str, pathlib.Path, list[str]], None] = lambda *_args: None,
         expected_failure: str | None = None,
+        image_writable: bool = False,
     ) -> tuple[list[list[str]], pathlib.Path]:
         """Boots phases whose fake QEMU calls guest with the phase name, scratch directory and command.
 
         Returns the commands and the outputs directory. With expected_failure, the test must fail with it.
         """
         directory = self._make_temporary_directory()
+        image = directory / "medium.raw" if image_writable else pathlib.Path("image.raw")
+        if image_writable:
+            image.write_bytes(b"image")
         outputs = directory / "outputs"
         (directory / "vars.fd").write_bytes(b"template")
         commands: list[list[str]] = []
@@ -970,15 +974,136 @@ class BootLifecycleTest(unittest.TestCase):
             self.assertRaises(SystemExit) if expected_failure else contextlib.nullcontext(),
         ):
             boot_test._boot_phases(
-                "image.raw",
-                "qemu",
-                "qemu-data",
+                boot_test._Machine(str(image), "qemu", "qemu-data", tuple(target_disks), image_writable),
                 [self._add_test_options(phase, directory / "vars.fd") for phase in phases],
-                tuple(target_disks),
                 self._phase_host(commands, guest),
             )
         self.assertIn(expected_failure or "", stderr.getvalue())
         return commands, outputs
+
+    def test_phases_attach_a_writable_image_copy_and_override_disk_interfaces(self) -> None:
+        seen: list[tuple[str, bytes]] = []
+
+        def guest(phase: str, scratch: pathlib.Path, _command: list[str]) -> None:
+            copy = scratch.parent / "image.raw"
+            seen.append((phase, copy.read_bytes()))
+            copy.write_bytes(phase.encode())
+
+        commands, _ = self._boot_phases(
+            [
+                boot_test._Phase("install", boot_test._BootOptions(disk_interface="usb"), True, ("target",)),
+                boot_test._Phase(
+                    "installed",
+                    boot_test._BootOptions(),
+                    False,
+                    ("target",),
+                    disk_interfaces={"target": "virtio"},
+                ),
+            ],
+            [boot_test._TargetDisk("target", 1 << 20, 6, "nvme")],
+            guest,
+            image_writable=True,
+        )
+        self.assertEqual([("install", b"image"), ("installed", b"install")], seen)
+        drive = [argument for argument in commands[0] if argument.startswith("if=none,id=image,")]
+        self.assertEqual(1, len(drive))
+        self.assertNotIn("snapshot=on", drive[0])
+        self.assertTrue(drive[0].endswith("/image.raw"))
+        self.assertIn("nvme,drive=target,bus=target-port,serial=target", commands[0])
+        self.assertIn("virtio-blk-pci,drive=target,bus=target-port,serial=target", commands[1])
+
+    def test_gpt_content_gives_a_target_disk_an_empty_partition_table(self) -> None:
+        path = self._make_temporary_directory() / "disk.raw"
+        with open(path, "wb") as disk:
+            disk.truncate(8 << 20)
+        boot_test._write_empty_gpt(path, 8 << 20)
+        self.assertEqual((512, []), partition_metadata.read_table(path))
+        self.assertEqual(b"\x55\xaa", path.read_bytes()[510:512])
+
+    def test_luks2_content_and_sector_size_give_a_target_disk_a_signature_and_its_block_size(self) -> None:
+        commands, _ = self._boot_phases(
+            [boot_test._Phase("install", boot_test._BootOptions(), True, ("target",))],
+            [boot_test._TargetDisk("target", 1 << 20, 6, "nvme", "luks2", 4096)],
+            lambda _phase, scratch, _command: self.assertEqual(
+                b"LUKS\xba\xbe\x00\x02", (scratch.parent / "disks" / "target.raw").read_bytes()[:8]
+            ),
+        )
+        self.assertIn(
+            "nvme,drive=target,bus=target-port,serial=target,logical_block_size=4096,physical_block_size=4096",
+            commands[0],
+        )
+
+    def _write_release(self, directory: pathlib.Path) -> pathlib.Path:
+        """Writes a release image with an ESP, a populated root and an inactive slot, each with data."""
+        raw = partition_metadata_test.image(
+            [
+                (1, 2048, 4095, gpt_partitions.ESP, "esp"),
+                (2, 4096, 6143, gpt_partitions.ROOT_X86_64, "os_1"),
+                (3, 6144, 8191, gpt_partitions.ROOT_X86_64, "_empty"),
+            ]
+        )
+        for lba, value in ((2048, 1), (4096, 2), (6144, 3)):
+            raw[lba * 512] = value
+        path = directory / "release.raw"
+        path.write_bytes(raw)
+        return path
+
+    def test_installed_disk_must_have_the_release_partition_table_and_partitions(self) -> None:
+        directory = self._make_temporary_directory()
+        release = self._write_release(directory)
+        target = directory / "target.raw"
+        _, check = boot_test._make_install_checks(
+            boot_test._InstallExpectations(installed=("target",), release_image=str(release))
+        )
+
+        def write_target(mutate: Callable[[bytearray], object]) -> None:
+            raw = bytearray(release.read_bytes())
+            mutate(raw)
+            target.write_bytes(raw)
+
+        # An inactive slot is not copied, so what it holds does not matter.
+        write_target(lambda raw: raw.__setitem__(6144 * 512, 9))
+        check({"target": target})
+
+        def set_read_only(array: bytearray) -> None:
+            array[128 + 48 : 128 + 56] = (1 << 60).to_bytes(8, "little")
+
+        for mutate, error in (
+            (lambda raw: raw.__setitem__(4096 * 512, 9), r"partition 2 \(os_1\) of target disk 'target' differs"),
+            (lambda raw: raw.__setitem__(2048 * 512, 9), r"partition 1 \(esp\) of target disk 'target' differs"),
+            (
+                lambda raw: partition_metadata_test._rewrite_arrays(raw, set_read_only),
+                r"target disk 'target' has the partitions .*os_1 .* attributes 0x1000000000000000; .* but the release",
+            ),
+            (lambda raw: raw.__setitem__(slice(512, 1024), bytes(512)), "target disk 'target' has no valid GPT: "),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                write_target(mutate)
+                check({"target": target})
+
+    def test_image_must_be_unchanged_apart_from_its_esp_and_disks_as_before(self) -> None:
+        directory = self._make_temporary_directory()
+        original = self._write_release(directory)
+        image = directory / "image.raw"
+        spare = directory / "spare.raw"
+        spare.write_bytes(b"spare")
+        before, check = boot_test._make_install_checks(
+            boot_test._InstallExpectations(unchanged=("spare",), image_unchanged=True, original_image=str(original))
+        )
+        disks = {"spare": spare, boot_test.IMAGE_DISK: image}
+        raw = bytearray(original.read_bytes())
+        raw[2048 * 512 + 1] = 7
+        image.write_bytes(raw)
+        before(disks)
+        check(disks)
+        raw[4096 * 512 + 1] = 7
+        image.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, r"partition 2 \(os_1\) of the attached image differs"):
+            check(disks)
+        image.write_bytes(original.read_bytes())
+        spare.write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "target disk 'spare' changed"):
+            check(disks)
 
     def test_target_disks_are_sparse_disks_behind_root_ports_in_their_slots(self) -> None:
         sizes = {}
@@ -1046,7 +1171,7 @@ class BootLifecycleTest(unittest.TestCase):
         self.assertEqual(
             [
                 ("first", b"template", b"\0" * 5),
-                ("check", ["spare", "target"], b"first"),
+                ("check", [boot_test.IMAGE_DISK, "spare", "target"], b"first"),
                 ("second", b"firstate", b"first"),
             ],
             events,
@@ -1130,6 +1255,42 @@ class BootLifecycleTest(unittest.TestCase):
             (installed.options.readiness_marker, installed.options.progress_markers, installed.options.serial_input),
         )
         self.assertIsNone(installed.check)
+
+    def test_phases_from_config_give_each_phase_its_deadline_interfaces_and_install_checks(self) -> None:
+        release = self._write_release(self._make_temporary_directory())
+        install, installed = boot_test._parse_phases(
+            {
+                "release_image": str(release),
+                "phases": [
+                    {
+                        "name": "install",
+                        "boot_image": True,
+                        "target_disks": ["target"],
+                        "readiness_marker": "INSTALLED",
+                        "boot_timeout_seconds": 480,
+                        "expect_installed": ["target"],
+                    },
+                    {
+                        "name": "installed",
+                        "boot_image": False,
+                        "target_disks": ["target"],
+                        "readiness_marker": "UP",
+                        "disk_interfaces": {"target": "virtio"},
+                    },
+                ],
+            },
+            boot_test._BootOptions(boot_timeout_seconds=180),
+        )
+        self.assertEqual((480, 180), (install.options.boot_timeout_seconds, installed.options.boot_timeout_seconds))
+        self.assertEqual(({}, {"target": "virtio"}), (install.disk_interfaces, installed.disk_interfaces))
+        self.assertIsNotNone(install.check)
+        self.assertIsNotNone(install.before)
+        self.assertIsNone(installed.check)
+        blank = release.with_name("blank.raw")
+        blank.write_bytes(bytes(len(release.read_bytes())))
+        assert install.check is not None
+        with self.assertRaisesRegex(ValueError, "target disk 'target' has no valid GPT"):
+            install.check({"target": blank})
 
     def test_config_is_json_and_preserves_exact_markers(self) -> None:
         value = json.dumps(

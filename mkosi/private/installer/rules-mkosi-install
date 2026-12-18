@@ -1,0 +1,498 @@
+#!/bin/sh
+# Installs the release that this system booted from an installation medium onto the target disk that the medium
+# selects: rules-mkosi-install.service runs it when the medium's addon adds rules_mkosi.install=require or
+# rules_mkosi.install=force to the kernel command line. See docs/design/0006-self-installing-images.md.
+#
+# It prints its progress, and on failure one "rules_mkosi: install failed: <CODE>: <reason>" line, on every active
+# console, and exits; the service then powers the system off in both cases.
+#
+# "rules-mkosi-install --check-selector <installer.conf>" only checks a target disk selector, such as one edited on a
+# medium's ESP, and prints its TargetDevpath= globs, one per line.
+set -eu
+export LC_ALL=C
+
+state=/run/rules-mkosi-install
+loader_device_part_uuid=/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+installer_conf=rules-mkosi/installer.conf
+pristine_esp_label=rules-mkosi-pristine-esp
+pristine_esp_type=d71184bb-51e4-4ece-9f9e-1eb46f515241
+empty_label=_empty
+mib=1048576
+newline='
+'
+consoles_file=/sys/class/tty/console/active
+# The characters besides letters and digits that a TargetDevpath= glob may contain, as installer_medium's
+# target_devpaths documents them; installer_selector_test checks that both allow the same ones.
+devpath_symbols='/:._-+!,@~=*?[]^'
+
+say() {
+    consoles=
+    read -r consoles <"$consoles_file" || :
+    for console in $consoles; do
+        { printf 'rules_mkosi: %s\n' "$*" >"/dev/$console"; } 2>/dev/null || :
+    done
+    printf 'rules_mkosi: %s\n' "$*"
+}
+
+fail() {
+    code=$1
+    shift
+    say "install failed: $code: $*"
+    exit 1
+}
+
+# Prints the last lines of the log $1 on the consoles, as the reason of a failed tool.
+show_log() {
+    if [ -s "$1" ]; then
+        tail -n 20 "$1" | while IFS= read -r line; do say "  $line"; done
+    fi
+}
+
+# Prints the value of the udev property $2 of the block device $1, a kernel name such as sda1, or nothing.
+property() {
+    udevadm info --query=property --property="$2" --value "/dev/$1" 2>/dev/null || :
+}
+
+# Prints udev's DEVPATH of the block device $1.
+devpath() {
+    path=$(readlink -f "/sys/class/block/$1")
+    printf '%s\n' "${path#/sys}"
+}
+
+# Prints the kernel names of the whole disks, other than virtual devices such as loop and device-mapper devices.
+list_disks() {
+    for path in /sys/block/*; do
+        name=${path##*/}
+        case $(devpath "$name") in
+        /devices/virtual/*) continue ;;
+        esac
+        if [ "$(property "$name" DEVTYPE)" = disk ]; then
+            printf '%s\n' "$name"
+        fi
+    done
+}
+
+# Prints the kernel names of the partitions of the disk $1, in the order of their partition numbers.
+list_partitions() {
+    for path in "/sys/block/$1/$1"*; do
+        if [ -e "$path/partition" ]; then
+            printf '%s %s\n' "$(cat "$path/partition")" "${path##*/}"
+        fi
+    done | sort -n | cut -d ' ' -f 2
+}
+
+# Prints the size in bytes of the block device $1.
+size_bytes() {
+    echo $(($(cat "/sys/class/block/$1/size") * 512))
+}
+
+# Prints the 32 hex digits $1 as a UUID, as systemd-repart derives partition UUIDs from a dm-verity root hash.
+format_uuid() {
+    printf '%s-%s-%s-%s-%s\n' "$(printf %s "$1" | cut -c 1-8)" "$(printf %s "$1" | cut -c 9-12)" \
+        "$(printf %s "$1" | cut -c 13-16)" "$(printf %s "$1" | cut -c 17-20)" "$(printf %s "$1" | cut -c 21-32)"
+}
+
+# Succeeds if the disk $1 and its partitions carry no partition table, file system, RAID, LVM, LUKS or swap signature.
+is_empty() {
+    if [ -n "$(list_partitions "$1")" ]; then
+        return 1
+    fi
+    signatures=$(wipefs --noheadings --output TYPE "/dev/$1" 2>/dev/null) || return 1
+    [ -z "$signatures" ]
+}
+
+# Succeeds if the disk $1 or one of its partitions is mounted, used as swap, or held by another device.
+is_busy() {
+    for device in "$1" $(list_partitions "$1"); do
+        for holder in "/sys/class/block/$device/holders/"*; do
+            if [ -e "$holder" ]; then
+                return 0
+            fi
+        done
+    done
+    mountpoints=$(lsblk --noheadings --output MOUNTPOINTS "/dev/$1" 2>/dev/null) || return 0
+    [ -n "$(printf %s "$mountpoints" | tr -d '[:space:]')" ]
+}
+
+# Prints the SHA-256 digest of the block device at the path $1, read past the page cache.
+digest() {
+    dd if="$1" bs=1M iflag=direct status=none | sha256sum | cut -d ' ' -f 1
+}
+
+# Prints the partition of the disk $1 whose partition UUID is $2, waiting for udev to report it.
+find_partition() {
+    tries=0
+    while [ "$tries" -lt 30 ]; do
+        for partition in $(list_partitions "$1"); do
+            if [ "$(property "$partition" ID_PART_ENTRY_UUID)" = "$2" ]; then
+                printf '%s\n' "$partition"
+                return 0
+            fi
+        done
+        udevadm settle --timeout=10 || :
+        sleep 1
+        tries=$((tries + 1))
+    done
+    return 1
+}
+
+check_tools() {
+    missing=
+    for tool in systemd-repart udevadm lsblk wipefs mount umount sha256sum dd cut head tail tr sort readlink sleep; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            missing="$missing $tool"
+        fi
+    done
+    if [ -n "$missing" ]; then
+        fail INSTALLER_TOOL_MISSING "the image lacks$missing"
+    fi
+}
+
+read_command_line() {
+    mode=
+    roothash=
+    read -r cmdline </proc/cmdline
+    set -f
+    for argument in $cmdline; do
+        case $argument in
+        rules_mkosi.install=*) mode=${argument#*=} ;;
+        roothash=*) roothash=${argument#*=} ;;
+        esac
+    done
+    set +f
+    case $mode in
+    require | force) ;;
+    *) fail INSTALLER_CONFIG_INVALID "rules_mkosi.install must be require or force, not '$mode'" ;;
+    esac
+    case $roothash in
+    *[!0-9a-f]*) roothash= ;;
+    esac
+    if [ ${#roothash} -ne 64 ]; then
+        fail INSTALLER_CONFIG_INVALID "the kernel command line has no SHA-256 roothash= of a dm-verity root"
+    fi
+    root_uuid=$(format_uuid "$(printf %s "$roothash" | cut -c 1-32)")
+    verity_uuid=$(format_uuid "$(printf %s "$roothash" | cut -c 33-64)")
+}
+
+# Sets source to the one disk that holds both the ESP that the firmware booted from and a pristine ESP.
+find_source() {
+    if [ ! -r "$loader_device_part_uuid" ]; then
+        fail INSTALLER_SOURCE_AMBIGUOUS "the boot loader did not report the partition that it booted from"
+    fi
+    # The variable is a UTF-16 string after its 4 attribute bytes; efivarfs files cannot seek.
+    esp_uuid=$(tr -d '\000-\037' <"$loader_device_part_uuid" | tr 'A-F' 'a-f')
+    source=
+    sources=0
+    for disk in $(list_disks); do
+        booted=
+        pristine=
+        for partition in $(list_partitions "$disk"); do
+            if [ "$(property "$partition" ID_PART_ENTRY_UUID)" = "$esp_uuid" ]; then
+                booted=$partition
+            elif [ "$(property "$partition" ID_PART_ENTRY_NAME)" = "$pristine_esp_label" ] &&
+                [ "$(property "$partition" ID_PART_ENTRY_TYPE)" = "$pristine_esp_type" ]; then
+                pristine=$partition
+            fi
+        done
+        if [ -n "$booted" ] && [ -n "$pristine" ]; then
+            source=$disk
+            esp=$booted
+            pristine_esp=$pristine
+            sources=$((sources + 1))
+        fi
+    done
+    if [ "$sources" -ne 1 ]; then
+        fail INSTALLER_SOURCE_AMBIGUOUS \
+            "$sources disks hold both the boot partition $esp_uuid and a $pristine_esp_label partition"
+    fi
+    say "installing from /dev/$source at $(devpath "$source")"
+}
+
+yes_or_no() {
+    if [ "$1" -ne 0 ]; then echo yes; else echo no; fi
+}
+
+# Writes the repart.d definition $1 of the source partition $2, copied from the partition $3, or empty without one.
+write_definition() {
+    label=$(property "$2" ID_PART_ENTRY_NAME)
+    case $label in
+    '' | *[!A-Za-z0-9._-]*)
+        fail INSTALLER_SOURCE_INVALID "partition /dev/$2 has the label '$label', which the installer cannot copy"
+        ;;
+    esac
+    flags=$(property "$2" ID_PART_ENTRY_FLAGS)
+    hex=${flags#0x}
+    case $hex in
+    '' | *[!0-9a-f]*) hex=0 ;;
+    esac
+    while [ ${#hex} -lt 16 ]; do
+        hex=0$hex
+    done
+    # GPT attribute bits 63 (no-auto) and 60 (read-only) are in the first hex digit, bit 59 (growfs) in the second.
+    first=$(printf %s "$hex" | cut -c 1)
+    second=$(printf %s "$hex" | cut -c 2)
+    size=$(size_bytes "$2")
+    {
+        echo '[Partition]'
+        echo "Type=$(property "$2" ID_PART_ENTRY_TYPE)"
+        echo "UUID=$(property "$2" ID_PART_ENTRY_UUID)"
+        echo "Label=$label"
+        echo "SizeMinBytes=$size"
+        echo "SizeMaxBytes=$size"
+        if [ -n "$3" ]; then
+            echo "CopyBlocks=/dev/$3"
+        fi
+        echo "ReadOnly=$(yes_or_no $((0x$first & 1)))"
+        echo "NoAuto=$(yes_or_no $((0x$first & 8)))"
+        echo "GrowFileSystem=$(yes_or_no $((0x$second & 8)))"
+        echo "Flags=0x$hex"
+    } >"$state/repart.d/$1.conf"
+}
+
+# Writes one definition per partition of the release on the source disk. Sets copies to the "<source>:<UUID>" pairs to
+# verify, required to the bytes that a target disk needs, and release to the release's name.
+write_definitions() {
+    rm -rf "$state/repart.d"
+    mkdir -p "$state/repart.d"
+    copies=
+    required=0
+    root=
+    verity=
+    for partition in $(list_partitions "$source"); do
+        number=$(printf '%03d' "$(cat "/sys/class/block/$partition/partition")")
+        uuid=$(property "$partition" ID_PART_ENTRY_UUID)
+        if [ "$partition" = "$pristine_esp" ]; then
+            continue
+        elif [ "$partition" = "$esp" ]; then
+            write_definition "$number" "$partition" "$pristine_esp"
+            copies="$copies $pristine_esp:$uuid"
+        elif [ "$uuid" = "$root_uuid" ] || [ "$uuid" = "$verity_uuid" ]; then
+            write_definition "$number" "$partition" "$partition"
+            copies="$copies $partition:$uuid"
+            if [ "$uuid" = "$root_uuid" ]; then
+                root=$partition
+            else
+                verity=$partition
+            fi
+        elif [ "$(property "$partition" ID_PART_ENTRY_NAME)" = "$empty_label" ]; then
+            write_definition "$number" "$partition" ""
+        else
+            fail INSTALLER_SOURCE_INVALID "partition /dev/$partition with the UUID $uuid is not part of the release"
+        fi
+        end=$((($(cat "/sys/class/block/$partition/start") + $(cat "/sys/class/block/$partition/size")) * 512))
+        if [ "$end" -gt "$required" ]; then
+            required=$end
+        fi
+    done
+    if [ -z "$root" ] || [ -z "$verity" ]; then
+        fail INSTALLER_SOURCE_INVALID \
+            "/dev/$source has no partitions with the UUIDs $root_uuid and $verity_uuid of roothash="
+    fi
+    # The backup GPT follows the last partition.
+    required=$((required + mib))
+    # shellcheck source=/dev/null # The image's os-release.
+    release=$(. /usr/lib/os-release && printf '%s_%s' "${IMAGE_ID:-}" "${IMAGE_VERSION:-}")
+    if [ "$release" = _ ]; then
+        release=$(property "$root" ID_PART_ENTRY_NAME)
+    fi
+}
+
+# Fails unless the TargetDevpath= value $1 is a glob of the allowed characters below a literal bus under /devices/.
+check_pattern() {
+    case $1 in
+    *[!]A-Za-z0-9/:._+!,@~=*?^[-]*)
+        fail INSTALLER_CONFIG_INVALID "TargetDevpath=$1 may contain only letters, digits and $devpath_symbols"
+        ;;
+    /devices/*) ;;
+    *) fail INSTALLER_CONFIG_INVALID "TargetDevpath=$1 must start with /devices/" ;;
+    esac
+    bus=${1#/devices/}
+    bus=${bus%%/*}
+    case $bus in
+    '' | *[*?[]*) fail INSTALLER_CONFIG_INVALID "TargetDevpath=$1 must name a bus below /devices/ without wildcards" ;;
+    esac
+}
+
+# Sets patterns to the TargetDevpath= globs of the selector file $1, one per line, after checking each.
+parse_selector() {
+    patterns=
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+        '' | '#'*) ;;
+        TargetDevpath=*)
+            check_pattern "${line#TargetDevpath=}"
+            patterns="$patterns${patterns:+$newline}${line#TargetDevpath=}"
+            ;;
+        *) fail INSTALLER_CONFIG_INVALID "$installer_conf has the line '$line'" ;;
+        esac
+    done <"$1"
+}
+
+# Sets patterns to the TargetDevpath= globs of the selector on the medium's ESP.
+read_selector() {
+    mountpoint=$(lsblk --noheadings --output MOUNTPOINT "/dev/$esp" 2>/dev/null | head -n 1)
+    mounted=
+    if [ -z "$mountpoint" ]; then
+        mountpoint=$state/esp
+        mkdir -p "$mountpoint"
+        if ! mount -o ro "/dev/$esp" "$mountpoint" >"$state/mount.log" 2>&1; then
+            show_log "$state/mount.log"
+            fail INSTALLER_CONFIG_INVALID "cannot mount the ESP /dev/$esp of the medium"
+        fi
+        mounted=yes
+    fi
+    if [ ! -f "$mountpoint/$installer_conf" ]; then
+        fail INSTALLER_CONFIG_INVALID "the medium's ESP has no $installer_conf"
+    fi
+    parse_selector "$mountpoint/$installer_conf"
+    if [ -n "$mounted" ]; then
+        umount "$mountpoint"
+    fi
+}
+
+# Succeeds if the DEVPATH $1 matches one of the patterns.
+matches_selector() {
+    old_ifs=$IFS
+    IFS=$newline
+    set -f
+    matched=1
+    for pattern in $patterns; do
+        # shellcheck disable=SC2254 # The pattern is a glob.
+        case $1 in
+        $pattern)
+            matched=0
+            break
+            ;;
+        esac
+    done
+    set +f
+    IFS=$old_ifs
+    return "$matched"
+}
+
+describe() {
+    if is_empty "$1"; then emptiness=empty; else emptiness="not empty"; fi
+    say "  /dev/$1: $(size_bytes "$1") bytes, $(property "$1" ID_MODEL) $(property "$1" ID_SERIAL_SHORT)," \
+        "$emptiness, $(devpath "$1")"
+}
+
+# Prints the logical block size of the disk $1 in bytes.
+sector_size() {
+    cat "/sys/block/$1/queue/logical_block_size"
+}
+
+# Sets target to the one candidate disk that the selector, or without one emptiness, selects, and target_devpath,
+# target_serial and target_diskseq to what identifies it.
+select_target() {
+    candidates=
+    excluded=
+    for disk in $(list_disks); do
+        if [ "$disk" = "$source" ] || [ "$(cat "/sys/block/$disk/ro")" != 0 ] ||
+            [ "$(size_bytes "$disk")" -lt "$required" ]; then
+            continue
+        fi
+        # The release's ESP is a FAT file system for the source's sector size, which firmware does not mount from a
+        # disk with other sectors.
+        if [ "$(sector_size "$disk")" != "$(sector_size "$source")" ]; then
+            excluded="$excluded $disk"
+        else
+            candidates="$candidates $disk"
+        fi
+    done
+    matches=
+    count=0
+    for disk in $candidates; do
+        if { [ -n "$patterns" ] && matches_selector "$(devpath "$disk")"; } ||
+            { [ -z "$patterns" ] && is_empty "$disk"; }; then
+            matches="$matches $disk"
+            count=$((count + 1))
+        fi
+    done
+    if [ "$count" -ne 1 ]; then
+        say "candidate disks of at least $required bytes:"
+        for disk in $candidates; do
+            describe "$disk"
+        done
+        for disk in $excluded; do
+            say "  excluded /dev/$disk at $(devpath "$disk"):" \
+                "$(sector_size "$disk")-byte sectors, not $(sector_size "$source") like the medium"
+        done
+        if [ -n "$patterns" ]; then
+            fail INSTALLER_TARGET_AMBIGUOUS \
+                "$count candidate disks match TargetDevpath=$(printf '%s' "$patterns" | tr '\n' ' ')"
+        fi
+        fail INSTALLER_TARGET_AMBIGUOUS "$count candidate disks are empty"
+    fi
+    target=${matches# }
+    target_devpath=$(devpath "$target")
+    target_serial=$(property "$target" ID_SERIAL)
+    target_diskseq=$(cat "/sys/block/$target/diskseq")
+    say "installing onto /dev/$target at $target_devpath"
+}
+
+# Fails unless /dev/disk/by-diskseq/<the target's diskseq> is still the disk at the DEVPATH with the serial number that
+# select_target found, so that a disk swapped since then is never written.
+check_target_unchanged() {
+    if [ "$(readlink -f "/dev/disk/by-diskseq/$target_diskseq")" != "/dev/$target" ] ||
+        [ "$(devpath "$target")" != "$target_devpath" ] ||
+        [ "$(property "$target" ID_SERIAL)" != "$target_serial" ]; then
+        fail INSTALLER_TARGET_CHANGED "the disk at $target_devpath changed since the installer selected it"
+    fi
+}
+
+check_target() {
+    if is_busy "$target"; then
+        fail INSTALLER_TARGET_BUSY "/dev/$target or one of its partitions is mounted or in use"
+    fi
+    if [ "$mode" = require ] && ! is_empty "$target"; then
+        fail INSTALLER_TARGET_NOT_EMPTY \
+            "/dev/$target has a partition table or a signature; only a medium that erases the target overwrites it"
+    fi
+}
+
+write_target() {
+    check_target_unchanged
+    if ! systemd-repart --dry-run=no --empty="$mode" --definitions="$state/repart.d" --no-pager --json=off \
+        "/dev/disk/by-diskseq/$target_diskseq" >"$state/repart.log" 2>&1; then
+        show_log "$state/repart.log"
+        fail INSTALLER_WRITE_FAILED "systemd-repart could not write /dev/$target"
+    fi
+    udevadm settle --timeout=60 || :
+}
+
+verify_target() {
+    check_target_unchanged
+    for copy in $copies; do
+        from=${copy%%:*}
+        uuid=${copy#*:}
+        if ! written=$(find_partition "$target" "$uuid"); then
+            fail INSTALLER_VERIFY_FAILED "/dev/$target has no partition with the UUID $uuid"
+        fi
+        number=$(cat "/sys/class/block/$written/partition")
+        if [ "$(digest "/dev/$from")" != "$(digest "/dev/disk/by-diskseq/$target_diskseq-part$number")" ]; then
+            fail INSTALLER_VERIFY_FAILED "/dev/$written differs from /dev/$from"
+        fi
+        say "verified /dev/$written"
+    done
+}
+
+if [ "$#" -eq 2 ] && [ "$1" = --check-selector ]; then
+    consoles_file=/dev/null
+    parse_selector "$2"
+    if [ -n "$patterns" ]; then
+        printf '%s\n' "$patterns"
+    fi
+    exit 0
+fi
+check_tools
+udevadm settle --timeout=60 || :
+read_command_line
+find_source
+write_definitions
+read_selector
+select_target
+check_target
+write_target
+verify_target
+say "remove the installation medium before the next boot, which must start from $target_devpath"
+say "installed $release on $target_devpath"

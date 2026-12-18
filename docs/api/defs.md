@@ -161,8 +161,8 @@ image.
 | :------------- | :------------- | :------------- | :------------- | :------------- |
 | <a id="installer_medium-name"></a>name |  A unique name for this target.   | <a href="https://bazel.build/concepts/labels#target-names">Name</a> | required |  |
 | <a id="installer_medium-addon"></a>addon |  The install-mode addon that the medium boots the release with: an installer_addon for an unsigned image, or, for a secure_boot_signed_image, the secure_boot_import_response that signed the installer_addon with the certificate that signed the image's UKI.<br><br>An installer_addon with erase_target makes a medium that may erase the target disk.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |
-| <a id="installer_medium-image"></a>image |  The release to install: an amd64 UEFI release mkosi_image with unified_kernel_image = "unsigned" and verity = "hash", or a secure_boot_signed_image of one.<br><br>An image that derives its version with image_version_from_inputs and declares signing material must be passed as the secure_boot_signed_image that signs it as declared, and an unsigned image must not declare any, as for sysupdate_payload; see docs/sysupdate-ab.md#versions-derived-from-the-inputs.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |
-| <a id="installer_medium-target_devpaths"></a>target_devpaths |  Glob patterns over udev's DEVPATH of the disk to install onto, such as `/devices/pci0000:00/0000:00:06.0/*` for the disk behind one PCI root port.<br><br>Each pattern starts with `/devices/` and contains only letters, digits and the characters `/:._-+!,@~=*?[]^`. The medium's ESP holds them in `rules-mkosi/installer.conf`, so one release serves hardware with different disk layouts without a rebuild. Empty, the default, selects the only empty disk.   | List of strings | optional |  `[]`  |
+| <a id="installer_medium-image"></a>image |  The release to install: an amd64 UEFI release mkosi_image with unified_kernel_image = "unsigned", verity = "hash" and self_installing = True, or a secure_boot_signed_image of one.<br><br>An image that derives its version with image_version_from_inputs and declares signing material must be passed as the secure_boot_signed_image that signs it as declared, and an unsigned image must not declare any, as for sysupdate_payload; see docs/sysupdate-ab.md#versions-derived-from-the-inputs.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |
+| <a id="installer_medium-target_devpaths"></a>target_devpaths |  Glob patterns over udev's DEVPATH of the disk to install onto, such as `/devices/pci0000:00/0000:00:06.0/*` for the disk behind one PCI root port.<br><br>Each pattern starts with `/devices/` followed by a bus without wildcards, such as `pci0000:00`, and contains only letters, digits and the characters `/:._-+!,@~=*?[]^`, so that no pattern matches every disk. The medium's ESP holds them in `rules-mkosi/installer.conf`, one `TargetDevpath=` line each, so one release serves hardware with different disk layouts without a rebuild; the installer stops with INSTALLER_CONFIG_INVALID before it selects a disk if a line there, edited by hand, breaks these rules. Empty, the default, selects the only empty disk.   | List of strings | optional |  `[]`  |
 
 
 <a id="mkosi_base"></a>
@@ -234,7 +234,7 @@ load("@rules_mkosi//mkosi:defs.bzl", "mkosi_image")
 
 mkosi_image(<a href="#mkosi_image-name">name</a>, <a href="#mkosi_image-base">base</a>, <a href="#mkosi_image-config">config</a>, <a href="#mkosi_image-config_tree">config_tree</a>, <a href="#mkosi_image-debian_snapshot">debian_snapshot</a>, <a href="#mkosi_image-devicetrees">devicetrees</a>, <a href="#mkosi_image-extra_packages">extra_packages</a>, <a href="#mkosi_image-firmware">firmware</a>,
             <a href="#mkosi_image-image_id">image_id</a>, <a href="#mkosi_image-image_version">image_version</a>, <a href="#mkosi_image-image_version_file">image_version_file</a>, <a href="#mkosi_image-image_version_from_inputs">image_version_from_inputs</a>, <a href="#mkosi_image-manifest">manifest</a>, <a href="#mkosi_image-mode">mode</a>,
-            <a href="#mkosi_image-release_seed">release_seed</a>, <a href="#mkosi_image-release_source_date_epoch">release_source_date_epoch</a>, <a href="#mkosi_image-rootfs_payloads">rootfs_payloads</a>, <a href="#mkosi_image-source_trees">source_trees</a>,
+            <a href="#mkosi_image-release_seed">release_seed</a>, <a href="#mkosi_image-release_source_date_epoch">release_source_date_epoch</a>, <a href="#mkosi_image-rootfs_payloads">rootfs_payloads</a>, <a href="#mkosi_image-self_installing">self_installing</a>, <a href="#mkosi_image-source_trees">source_trees</a>,
             <a href="#mkosi_image-unified_kernel_image">unified_kernel_image</a>, <a href="#mkosi_image-verity">verity</a>, <a href="#mkosi_image-version_auto_enroll_keys">version_auto_enroll_keys</a>, <a href="#mkosi_image-version_inputs">version_inputs</a>,
             <a href="#mkosi_image-version_signing_certificates">version_signing_certificates</a>)
 </pre>
@@ -275,6 +275,7 @@ to find the inputs that changed the version.
 | <a id="mkosi_image-release_seed"></a>release_seed |  Fixed UUID matching the configuration's resolved Seed=; required in release mode unless base is set.   | String | optional |  `""`  |
 | <a id="mkosi_image-release_source_date_epoch"></a>release_source_date_epoch |  Non-negative timestamp matching the configuration's resolved SourceDateEpoch=; required in release mode unless base is set.   | Integer | optional |  `-1`  |
 | <a id="mkosi_image-rootfs_payloads"></a>rootfs_payloads |  mkosi_rootfs_payload targets installed into the image root through mkosi.extra.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
+| <a id="mkosi_image-self_installing"></a>self_installing |  Add the installer that an installer_medium of this image starts to the image root, as rootfs payloads: `/usr/libexec/rules-mkosi-install`, `rules-mkosi-install.service`, `rules-mkosi-install.target` and a drop-in that skips systemd-firstboot.service in install mode, all below `/usr`.<br><br>Requires verity = "hash". The service runs only when the kernel command line has `rules_mkosi.install=`, which the medium's installer_addon adds, so the installed release never runs it. The installer copies the release from the medium onto the target disk that the medium selects with systemd-repart and powers off; see docs/design/0006-self-installing-images.md. It needs `systemd-repart`, `udev`, util-linux and the essential packages in the image and fails with INSTALLER_TOOL_MISSING before it writes to a disk if a tool is missing. A rootfs payload at one of its paths, or at a directory that contains one, fails the build.   | Boolean | optional |  `False`  |
 | <a id="mkosi_image-source_trees"></a>source_trees |  mkosi_source_tree targets keyed by the normalized relative BuildSources= path, such as "src", at which their contents are staged.   | Dictionary: String -> Label | optional |  `{}`  |
 | <a id="mkosi_image-unified_kernel_image"></a>unified_kernel_image |  "none" (default) or "unsigned" to build an unsigned UKI. Requires release mode and uefi firmware; sign it with secure_boot_signing_request.   | String | optional |  `"none"`  |
 | <a id="mkosi_image-verity"></a>verity |  "none" (default) or "hash" to split the root into dm-verity data and hash partitions. Requires unified_kernel_image = "unsigned".   | String | optional |  `"none"`  |
@@ -414,6 +415,51 @@ Use it directly only to inspect the validated deadlines through QemuBootConfigIn
 | <a id="qemu_ovmf_boot_config-shutdown_timeout_seconds"></a>shutdown_timeout_seconds |  Seconds after readiness that the guest may take to power off by itself.   | Integer | optional |  `30`  |
 | <a id="qemu_ovmf_boot_config-stop_after_readiness"></a>stop_after_readiness |  Terminate QEMU successfully as soon as readiness is observed.   | Boolean | optional |  `False`  |
 | <a id="qemu_ovmf_boot_config-test_timeout"></a>test_timeout |  Bazel timeout category of the test: `short`, `moderate`, or `long`.<br><br>The QMP, boot and shutdown deadlines plus a 30 second cleanup margin must fit it (60, 300, or 900 seconds).   | String | optional |  `"moderate"`  |
+
+
+<a id="qemu_ovmf_install_config"></a>
+
+## qemu_ovmf_install_config
+
+<pre>
+load("@rules_mkosi//mkosi:defs.bzl", "qemu_ovmf_install_config")
+
+qemu_ovmf_install_config(<a href="#qemu_ovmf_install_config-name">name</a>, <a href="#qemu_ovmf_install_config-accelerator">accelerator</a>, <a href="#qemu_ovmf_install_config-allow_reboot">allow_reboot</a>, <a href="#qemu_ovmf_install_config-boot_timeout_seconds">boot_timeout_seconds</a>, <a href="#qemu_ovmf_install_config-credentials">credentials</a>,
+                         <a href="#qemu_ovmf_install_config-diagnostic_bytes">diagnostic_bytes</a>, <a href="#qemu_ovmf_install_config-expected_failure">expected_failure</a>, <a href="#qemu_ovmf_install_config-expected_target">expected_target</a>, <a href="#qemu_ovmf_install_config-image">image</a>,
+                         <a href="#qemu_ovmf_install_config-install_timeout_seconds">install_timeout_seconds</a>, <a href="#qemu_ovmf_install_config-machine_args">machine_args</a>, <a href="#qemu_ovmf_install_config-qmp_initialization_timeout_seconds">qmp_initialization_timeout_seconds</a>,
+                         <a href="#qemu_ovmf_install_config-readiness_marker">readiness_marker</a>, <a href="#qemu_ovmf_install_config-secure_boot_code">secure_boot_code</a>, <a href="#qemu_ovmf_install_config-secure_boot_vars">secure_boot_vars</a>, <a href="#qemu_ovmf_install_config-shutdown_markers">shutdown_markers</a>,
+                         <a href="#qemu_ovmf_install_config-shutdown_timeout_seconds">shutdown_timeout_seconds</a>, <a href="#qemu_ovmf_install_config-target_disks">target_disks</a>, <a href="#qemu_ovmf_install_config-test_timeout">test_timeout</a>)
+</pre>
+
+Writes the configuration of a qemu_ovmf_install_test, which declares it as `<name>_config`.
+
+The QMP and shutdown deadlines apply to both boots, install_timeout_seconds to the medium's and boot_timeout_seconds to
+the installed disk's; together with the cleanup margin they must fit test_timeout.
+
+**ATTRIBUTES**
+
+
+| Name  | Description | Type | Mandatory | Default |
+| :------------- | :------------- | :------------- | :------------- | :------------- |
+| <a id="qemu_ovmf_install_config-name"></a>name |  A unique name for this target.   | <a href="https://bazel.build/concepts/labels#target-names">Name</a> | required |  |
+| <a id="qemu_ovmf_install_config-accelerator"></a>accelerator |  QEMU accelerator: `auto` (default) or `tcg`.<br><br>`auto` uses KVM when the test can open `/dev/kvm` for reading and writing, and TCG software emulation otherwise; for a guest of another architecture than the execution platform, such as an arm64 image on Linux x86-64, it uses TCG. `tcg` always uses TCG. Both use the same guest CPU model. The test log records the accelerator QEMU used.   | String | optional |  `"auto"`  |
+| <a id="qemu_ovmf_install_config-allow_reboot"></a>allow_reboot |  Keep QEMU running across guest reboots instead of treating a reboot as an exit.<br><br>The image snapshot and the copied OVMF variables persist across reboots for the lifetime of the test.   | Boolean | optional |  `False`  |
+| <a id="qemu_ovmf_install_config-boot_timeout_seconds"></a>boot_timeout_seconds |  Seconds that QEMU may take after QMP is ready until readiness_marker appears on the serial console.   | Integer | optional |  `180`  |
+| <a id="qemu_ovmf_install_config-credentials"></a>credentials |  systemd system credentials for the guest, keyed by credential name.<br><br>Each becomes the SMBIOS Type 11 string `io.systemd.credential:<name>=<value>`, which systemd imports at boot, also with Secure Boot enabled. Do not escape commas or line breaks in values: each comma is doubled, which QEMU reads as one literal comma, and line breaks reach the guest, so a value can hold a unit drop-in. For example, `{"systemd.unit-dropin.multi-user.target": "[Unit]\nWants=ready.service\n"}` starts a readiness unit that the image does not enable; see docs/secure-boot.md. Names are letters, digits, and `._-@~+\`.   | <a href="https://bazel.build/rules/lib/core/dict">Dictionary: String -> String</a> | optional |  `{}`  |
+| <a id="qemu_ovmf_install_config-diagnostic_bytes"></a>diagnostic_bytes |  Bytes of the end of each log printed on failure; the retained test outputs are capped at 256 KiB.   | Integer | optional |  `65536`  |
+| <a id="qemu_ovmf_install_config-expected_failure"></a>expected_failure |  Error code with which the installer must stop, such as `INSTALLER_TARGET_NOT_EMPTY`, instead of installing; excludes expected_target.<br><br>The medium's boot must then print `rules_mkosi: install failed: <expected_failure>: ` and power off, and every target disk and every partition of the medium except its ESP must be unchanged.   | String | optional |  `""`  |
+| <a id="qemu_ovmf_install_config-expected_target"></a>expected_target |  Name of the target disk that the medium must install the release onto; excludes expected_failure.<br><br>The medium's boot must print `rules_mkosi: installed <release> on <DEVPATH>` with the DEVPATH below the disk's root port and power off. The disk must then have the release image's partition table, apart from the disk size, and the bytes of every partition not labelled `_empty`; every other blank target disk must still be blank, every other target disk unchanged, and every partition of the medium except its ESP unchanged. Then the disk alone, attached through virtio-blk, must boot to readiness_marker.   | String | optional |  `""`  |
+| <a id="qemu_ovmf_install_config-image"></a>image |  installer_medium to boot as a USB drive; the test attaches a writable copy of its raw_image.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |
+| <a id="qemu_ovmf_install_config-install_timeout_seconds"></a>install_timeout_seconds |  Seconds that the medium may take after QMP is ready until the installer reports its result.   | Integer | optional |  `480`  |
+| <a id="qemu_ovmf_install_config-machine_args"></a>machine_args |  QEMU machine and memory arguments.<br><br>Empty, the default, selects the machine and memory of the image's architecture: `q35` with 512 MiB for amd64, `virt` with 1 GiB for arm64. The CPU model and the serial port of the architecture are added either way.   | List of strings | optional |  `[]`  |
+| <a id="qemu_ovmf_install_config-qmp_initialization_timeout_seconds"></a>qmp_initialization_timeout_seconds |  Seconds that QEMU may take to accept QMP connections.   | Integer | optional |  `15`  |
+| <a id="qemu_ovmf_install_config-readiness_marker"></a>readiness_marker |  Exact serial marker proving guest userspace readiness.<br><br>The default, `systemd[1]: initrd-switch-root.service: Deactivated successfully.`, is logged by the systemd of the root file system right after it took over from the systemd of the initrd, so it proves on every boot that the image switched to its root file system. It requires a systemd initrd, which mkosi builds by default. Lines such as `systemd[1]: Hostname set to <myhost>.` can also come from the initrd, so they do not prove a bootable root. The default is an info-level message on the console, so an image whose kernel command line lowers systemd's console log level, for example with `quiet` or `systemd.log_level=notice`, does not print it and must set its own marker.   | String | optional |  `"systemd[1]: initrd-switch-root.service: Deactivated successfully."`  |
+| <a id="qemu_ovmf_install_config-secure_boot_code"></a>secure_boot_code |  Secure Boot capable OVMF code that replaces the toolchain's OVMF; needs secure_boot_vars.   | <a href="https://bazel.build/concepts/labels">Label</a> | optional |  `None`  |
+| <a id="qemu_ovmf_install_config-secure_boot_vars"></a>secure_boot_vars |  Variable store template for secure_boot_code.   | <a href="https://bazel.build/concepts/labels">Label</a> | optional |  `None`  |
+| <a id="qemu_ovmf_install_config-shutdown_markers"></a>shutdown_markers |  Exact serial markers proving guest-initiated clean shutdown; one of them must appear.   | List of strings | optional |  `["systemd-shutdown[1]: Powering off.", "reboot: Power down"]`  |
+| <a id="qemu_ovmf_install_config-shutdown_timeout_seconds"></a>shutdown_timeout_seconds |  Seconds after readiness that the guest may take to power off by itself.   | Integer | optional |  `30`  |
+| <a id="qemu_ovmf_install_config-target_disks"></a>target_disks |  JSON list of the target disks, as for qemu_ovmf_phases_config.target_disks: dicts with `name`, `size_mib`, `pci_slot`, and optionally `interface`, `content` and `sector_size`.   | String | required |  |
+| <a id="qemu_ovmf_install_config-test_timeout"></a>test_timeout |  Bazel timeout category of the test: `short`, `moderate`, or `long`.<br><br>The QMP, boot and shutdown deadlines plus a 30 second cleanup margin must fit it (60, 300, or 900 seconds).   | String | optional |  `"moderate"`  |
 
 
 <a id="qemu_ovmf_smoke_test"></a>
@@ -1017,8 +1063,8 @@ load("@rules_mkosi//mkosi:defs.bzl", "MkosiImageInfo")
 
 MkosiImageInfo(<a href="#MkosiImageInfo-architecture">architecture</a>, <a href="#MkosiImageInfo-build_metadata">build_metadata</a>, <a href="#MkosiImageInfo-extra_packages_metadata">extra_packages_metadata</a>, <a href="#MkosiImageInfo-firmware">firmware</a>, <a href="#MkosiImageInfo-format_version">format_version</a>,
                <a href="#MkosiImageInfo-image">image</a>, <a href="#MkosiImageInfo-image_id">image_id</a>, <a href="#MkosiImageInfo-image_version">image_version</a>, <a href="#MkosiImageInfo-image_version_file">image_version_file</a>, <a href="#MkosiImageInfo-input_digest">input_digest</a>, <a href="#MkosiImageInfo-manifest">manifest</a>,
-               <a href="#MkosiImageInfo-partition_metadata">partition_metadata</a>, <a href="#MkosiImageInfo-raw_image">raw_image</a>, <a href="#MkosiImageInfo-root_hash">root_hash</a>, <a href="#MkosiImageInfo-root_hash_image">root_hash_image</a>, <a href="#MkosiImageInfo-root_image">root_image</a>, <a href="#MkosiImageInfo-uki">uki</a>,
-               <a href="#MkosiImageInfo-uki_metadata">uki_metadata</a>, <a href="#MkosiImageInfo-verity_metadata">verity_metadata</a>, <a href="#MkosiImageInfo-version_auto_enroll_keys">version_auto_enroll_keys</a>, <a href="#MkosiImageInfo-version_inputs">version_inputs</a>,
+               <a href="#MkosiImageInfo-partition_metadata">partition_metadata</a>, <a href="#MkosiImageInfo-raw_image">raw_image</a>, <a href="#MkosiImageInfo-root_hash">root_hash</a>, <a href="#MkosiImageInfo-root_hash_image">root_hash_image</a>, <a href="#MkosiImageInfo-root_image">root_image</a>, <a href="#MkosiImageInfo-self_installing">self_installing</a>,
+               <a href="#MkosiImageInfo-uki">uki</a>, <a href="#MkosiImageInfo-uki_metadata">uki_metadata</a>, <a href="#MkosiImageInfo-verity_metadata">verity_metadata</a>, <a href="#MkosiImageInfo-version_auto_enroll_keys">version_auto_enroll_keys</a>, <a href="#MkosiImageInfo-version_inputs">version_inputs</a>,
                <a href="#MkosiImageInfo-version_signing_certificates">version_signing_certificates</a>)
 </pre>
 
@@ -1049,6 +1095,7 @@ version files image_version_file and input_digest are in the image_version outpu
 | <a id="MkosiImageInfo-root_hash"></a>root_hash |  File with the lowercase hex dm-verity root hash when verity = "hash", or None.    |
 | <a id="MkosiImageInfo-root_hash_image"></a>root_hash_image |  Split dm-verity hash partition when verity = "hash", or None.    |
 | <a id="MkosiImageInfo-root_image"></a>root_image |  Split root filesystem partition when verity = "hash", or None.    |
+| <a id="MkosiImageInfo-self_installing"></a>self_installing |  Whether the image contains the installer that an installation medium of it starts, from mkosi_image's self_installing.    |
 | <a id="MkosiImageInfo-uki"></a>uki |  The unsigned Unified Kernel Image when unified_kernel_image = "unsigned", or None.    |
 | <a id="MkosiImageInfo-uki_metadata"></a>uki_metadata |  Normalized JSON metadata of the UKI's PE sections, UKI profiles and device trees, or None.    |
 | <a id="MkosiImageInfo-verity_metadata"></a>verity_metadata |  Normalized JSON linking the root and hash partitions to root_hash, or None.    |
@@ -1467,6 +1514,40 @@ Firmware, serial, QEMU, and boot-evidence logs are written to the test's undecla
 | <a id="qemu_ovmf_boot_test-timeout"></a>timeout |  Bazel timeout category of the test, passed to the configuration as test_timeout.   |  `"moderate"` |
 | <a id="qemu_ovmf_boot_test-tags"></a>tags |  Tags of the test.   |  `[]` |
 | <a id="qemu_ovmf_boot_test-kwargs"></a>kwargs |  Further attributes of qemu_ovmf_boot_config, such as readiness_marker or credentials. `testonly` applies to the test; `visibility`, `target_compatible_with`, and `exec_compatible_with` apply to the test and its configuration. The configuration is always testonly, so the image may be testonly, for example when it is signed by a secure_boot_ephemeral_test_fixture.   |  none |
+
+
+<a id="qemu_ovmf_install_test"></a>
+
+## qemu_ovmf_install_test
+
+<pre>
+load("@rules_mkosi//mkosi:defs.bzl", "qemu_ovmf_install_test")
+
+qemu_ovmf_install_test(<a href="#qemu_ovmf_install_test-name">name</a>, <a href="#qemu_ovmf_install_test-medium">medium</a>, <a href="#qemu_ovmf_install_test-target_disks">target_disks</a>, <a href="#qemu_ovmf_install_test-timeout">timeout</a>, <a href="#qemu_ovmf_install_test-tags">tags</a>, <a href="#qemu_ovmf_install_test-kwargs">**kwargs</a>)
+</pre>
+
+Boots an installation medium as a USB drive with target disks, checks what it installs, and boots the result.
+
+The medium's boot runs the installer of the self-installing release unattended, without Secure Boot: it must
+install onto expected_target, or stop with expected_failure. The test then checks the target disks and the medium
+on the host, and boots the installed disk alone with the same UEFI variables until the release's readiness_marker.
+Each disk is a sparse file behind its own PCI Express root port in its declared slot, so that the medium's
+`target_devpaths` select it by DEVPATH as on a device; with two NVMe disks behind root ports in slots 6 and 7,
+`/devices/pci0000:00/0000:00:06.0/*` selects the first. The logs of the two boots are written to the directories
+`install` and `installed` of the test's undeclared outputs.
+
+
+**PARAMETERS**
+
+
+| Name  | Description | Default Value |
+| :------------- | :------------- | :------------- |
+| <a id="qemu_ovmf_install_test-name"></a>name |  Name of the test. The configuration target is `<name>_config`.   |  none |
+| <a id="qemu_ovmf_install_test-medium"></a>medium |  installer_medium of a release built with self_installing = True.   |  none |
+| <a id="qemu_ovmf_install_test-target_disks"></a>target_disks |  List of dicts, each with `name` (1 to 20 lowercase letters, digits or `-`, starting with a letter, also the disk's serial number), `size_mib`, `pci_slot` (1 to 30), and optionally `interface` (`virtio`, the default, or `nvme`), `content` (`blank`, the default, `gpt` for a disk with an empty GPT, or `luks2` for one with a LUKS2 header and no partition table, neither of which is empty to the installer) and `sector_size` (512, the default, or 4096 bytes).   |  none |
+| <a id="qemu_ovmf_install_test-timeout"></a>timeout |  Bazel timeout category of the test, passed to the configuration as test_timeout.   |  `"long"` |
+| <a id="qemu_ovmf_install_test-tags"></a>tags |  Tags of the test.   |  `[]` |
+| <a id="qemu_ovmf_install_test-kwargs"></a>kwargs |  Further attributes of qemu_ovmf_install_config: expected_target or expected_failure, and for example readiness_marker, install_timeout_seconds or machine_args.   |  none |
 
 
 <a id="qemu_seabios_boot_test"></a>

@@ -9,7 +9,7 @@ import runpy
 import struct
 import uuid
 import zlib
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, TypedDict
 
@@ -75,6 +75,18 @@ class _Partition(TypedDict):
 class _SlotPartition(_Partition, total=False):
     """A partition of a versioned A/B image, which also records its unique partition GUID."""
 
+    uuid: str
+
+
+class GptEntry(TypedDict):
+    """One used GPT partition entry with every field that a copy of the partition must reproduce."""
+
+    attributes: int
+    label: str
+    number: int
+    size_bytes: int
+    start_bytes: int
+    type_guid: str
     uuid: str
 
 
@@ -284,16 +296,19 @@ def _check_entry_range(
         raise ValueError("partition {} overlaps partition {}".format(number, previous_number))
 
 
+def _decode_label(entry: bytes, number: int) -> str:
+    try:
+        return entry[56:128].decode("utf-16-le").split("\0", 1)[0]
+    except UnicodeDecodeError as error:
+        raise ValueError("partition {} has an invalid label".format(number)) from error
+
+
 def _project_entry(entry: bytes, number: int, first: int, last: int, sector_size: int) -> _SlotPartition:
     start_bytes = first * sector_size
     if start_bytes % ALIGNMENT:
         raise ValueError("partition {} is not 1 MiB aligned".format(number))
-    try:
-        label = entry[56:128].decode("utf-16-le").split("\0", 1)[0]
-    except UnicodeDecodeError as error:
-        raise ValueError("partition {} has an invalid label".format(number)) from error
     return {
-        "label": label,
+        "label": _decode_label(entry, number),
         "number": number,
         "size_bytes": (last - first + 1) * sector_size,
         "start_bytes": start_bytes,
@@ -380,8 +395,17 @@ def read_partitions(path: str | Path, with_uuids: bool = False) -> tuple[int, li
     overlapping, not 1 MiB aligned, or has a label that is not UTF-16.
     """
     _, sector_size, primary, _ = read_gpt(path)
-    entry_size = primary["entry_size"]
     partitions: list[_SlotPartition] = []
+    for number, entry, first, last in _used_entries(primary):
+        partitions.append(_project_entry(entry, number, first, last, sector_size))
+        if with_uuids:
+            partitions[-1]["uuid"] = str(uuid.UUID(bytes_le=entry[16:32]))
+    return sector_size, partitions
+
+
+def _used_entries(primary: GptHeader) -> Iterator[tuple[int, bytes, int, int]]:
+    """Yields the number, bytes, first and last LBA of each used entry, after checking that it is in range and order."""
+    entry_size = primary["entry_size"]
     previous: tuple[int, int, int] | None = None
     # One linear scan over the entry array; hostile tables can declare up to _MAX_ENTRIES entries.
     for slot in range(primary["count"]):
@@ -392,10 +416,30 @@ def read_partitions(path: str | Path, with_uuids: bool = False) -> tuple[int, li
         first, last = struct.unpack_from("<QQ", entry, 32)
         _check_entry_range(number, first, last, primary, previous)
         previous = (first, last, number)
-        partitions.append(_project_entry(entry, number, first, last, sector_size))
-        if with_uuids:
-            partitions[-1]["uuid"] = str(uuid.UUID(bytes_le=entry[16:32]))
-    return sector_size, partitions
+        yield number, entry, first, last
+
+
+def read_table(path: str | Path) -> tuple[int, list[GptEntry]]:
+    """Returns the sector size and the used entries of the validated GPT of a disk, in table order.
+
+    Unlike read_partitions, it returns every field of an entry, including the unique partition GUID and the attribute
+    bits, and does not require 1 MiB alignment, which a disk that another tool partitioned need not have. Raises
+    ValueError if the GPT copies are invalid or disagree, or an entry is out of range, out of order, overlapping, or has
+    a label that is not UTF-16.
+    """
+    _, sector_size, primary, _ = read_gpt(path)
+    return sector_size, [
+        {
+            "attributes": struct.unpack_from("<Q", entry, 48)[0],
+            "label": _decode_label(entry, number),
+            "number": number,
+            "size_bytes": (last - first + 1) * sector_size,
+            "start_bytes": first * sector_size,
+            "type_guid": str(uuid.UUID(bytes_le=entry[:16])),
+            "uuid": str(uuid.UUID(bytes_le=entry[16:32])),
+        }
+        for number, entry, first, last in _used_entries(primary)
+    ]
 
 
 def project_image(

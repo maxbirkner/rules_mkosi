@@ -6,7 +6,7 @@ load(":analysis_test_helpers.bzl", "expected_failure_test")
 
 _TARGET_DISKS = [
     {"name": "target", "pci_slot": 6, "size_mib": 1024},
-    {"interface": "nvme", "name": "spare", "pci_slot": 30, "size_mib": 512},
+    {"content": "luks2", "interface": "nvme", "name": "spare", "pci_slot": 30, "sector_size": 4096, "size_mib": 512},
 ]
 
 def _written_config(env):
@@ -18,8 +18,13 @@ def _written_config(env):
 _EXPECTED_PHASES = [
     {
         "boot_image": True,
+        "boot_timeout_seconds": 240,
+        "disk_interfaces": {},
         "expect_blank": ["spare"],
+        "expect_image_unchanged": False,
+        "expect_installed": [],
         "expect_partition_labels": {"target": ["esp", "root-x86-64"]},
+        "expect_unchanged": [],
         "name": "install",
         "progress_markers": ["COPYING"],
         "readiness_marker": "INSTALLED",
@@ -28,8 +33,13 @@ _EXPECTED_PHASES = [
     },
     {
         "boot_image": False,
+        "boot_timeout_seconds": 180,
+        "disk_interfaces": {"target": "nvme"},
         "expect_blank": [],
+        "expect_image_unchanged": False,
+        "expect_installed": [],
         "expect_partition_labels": {},
+        "expect_unchanged": ["target"],
         "name": "installed",
         "progress_markers": [],
         "readiness_marker": "DEFAULT READY",
@@ -45,8 +55,8 @@ def _phases_config_test_impl(ctx):
     asserts.equals(
         env,
         [
-            {"interface": "virtio", "name": "target", "pci_slot": 6, "size_bytes": 1024 * 1024 * 1024},
-            {"interface": "nvme", "name": "spare", "pci_slot": 30, "size_bytes": 512 * 1024 * 1024},
+            {"content": "blank", "interface": "virtio", "name": "target", "pci_slot": 6, "sector_size": 512, "size_bytes": 1024 * 1024 * 1024},
+            {"content": "luks2", "interface": "nvme", "name": "spare", "pci_slot": 30, "sector_size": 4096, "size_bytes": 512 * 1024 * 1024},
         ],
         config["target_disks"],
     )
@@ -108,6 +118,33 @@ _FAILURE_CASES = [
         {"phases": _TWO_BOOTS + [{"name": "third"}], "test_timeout": "moderate"},
         "boot lifecycle deadlines (705 seconds including cleanup margin) exceed the moderate test timeout category",
     ),
+    (
+        # The QMP and shutdown deadlines count for each phase, and each phase's own boot deadline once:
+        # 15 + 700 + 30 + 15 + 180 + 30 seconds and the cleanup margin of 30 seconds.
+        "phase_deadlines",
+        {"phases": [{"boot_timeout_seconds": 700, "name": "first"}, {"name": "second"}]},
+        "boot lifecycle deadlines (1000 seconds including cleanup margin) exceed the long test timeout category",
+    ),
+    (
+        "disk_content",
+        {"target_disks": [{"content": "ext4", "name": "target", "pci_slot": 6, "size_mib": 1}]},
+        'target disk "target" needs a content of ["blank", "gpt", "luks2"], got "ext4"',
+    ),
+    (
+        "sector_size",
+        {"target_disks": [{"name": "target", "pci_slot": 6, "sector_size": 520, "size_mib": 1}]},
+        'target disk "target" needs a sector_size of [512, 4096], got 520',
+    ),
+    (
+        "phase_interface",
+        {"phases": [{"disk_interfaces": {"target": "sata"}, "name": "first"}]},
+        'phase "first": disk_interfaces gives "target" the interface "sata"',
+    ),
+    (
+        "unknown_installed_disk",
+        {"phases": [{"expect_installed": ["other"], "name": "first"}]},
+        'phase "first": expect_installed names "other"',
+    ),
 ]
 
 def _declare_failure_tests():
@@ -131,18 +168,15 @@ def _declare_failure_tests():
         tests.append(":phases_%s_test" % subject)
     return tests
 
-def boot_phases_test_suite(name):
-    """Declares analysis tests of qemu_ovmf_phases_config.
-
-    Args:
-      name: Name of the test suite.
-    """
+def _declare_subject():
+    """Declares the valid configuration that phases_config_test checks."""
     qemu_ovmf_phases_config(
         name = "phases_subject",
         image = ":target_disk_subject",
         image_interface = "usb",
         phases = json.encode([
             {
+                "boot_timeout_seconds": 240,
                 "expect_blank": ["spare"],
                 "expect_partition_labels": {"target": ["esp", "root-x86-64"]},
                 "name": "install",
@@ -150,7 +184,13 @@ def boot_phases_test_suite(name):
                 "readiness_marker": "INSTALLED",
                 "serial_input": [["type yes", "yes\n"]],
             },
-            {"boot_image": False, "name": "installed", "target_disks": ["target"]},
+            {
+                "boot_image": False,
+                "disk_interfaces": {"target": "nvme"},
+                "expect_unchanged": ["target"],
+                "name": "installed",
+                "target_disks": ["target"],
+            },
         ]),
         readiness_marker = "DEFAULT READY",
         target_disks = json.encode(_TARGET_DISKS),
@@ -158,6 +198,14 @@ def boot_phases_test_suite(name):
         tags = ["manual"],
         testonly = True,
     )
+
+def boot_phases_test_suite(name):
+    """Declares analysis tests of qemu_ovmf_phases_config.
+
+    Args:
+      name: Name of the test suite.
+    """
+    _declare_subject()
     _phases_config_test(
         name = "phases_config_test",
         target_under_test = ":phases_subject",

@@ -12,6 +12,7 @@ import ctypes
 import dataclasses
 import errno
 import functools
+import hashlib
 import pathlib
 import runpy
 import shlex
@@ -21,6 +22,8 @@ import struct
 import subprocess
 import sys
 import time
+import uuid
+import zlib
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, BinaryIO, NoReturn, TypeAlias
 
@@ -29,6 +32,7 @@ if TYPE_CHECKING:
     from _typeshed import StrPath
 
     from mkosi.private import diagnostics, partition_metadata
+    from mkosi.private import gpt_partitions as gpt
 else:
     diagnostics = _load_sibling(__file__, "diagnostics")
 
@@ -484,6 +488,10 @@ class _BootFiles:
         return (self.state or self.scratch) / "disks" / (name + ".raw")
 
     @property
+    def image_copy(self) -> pathlib.Path:
+        return (self.state or self.scratch) / "image.raw"
+
+    @property
     def serial_log(self) -> pathlib.Path:
         return self.scratch / "guest-serial.log"
 
@@ -570,21 +578,27 @@ class _TargetDisk:
     """A blank, writable disk behind its own PCI Express root port in a declared slot of the root bus pcie.0.
 
     The root port's address, 0000:00:<slot>.0, is the stable part of the disk's udev DEVPATH; the bus number of the
-    disk behind it depends on the other bridges. interface is the disk's controller, virtio or nvme.
+    disk behind it depends on the other bridges. interface is the disk's controller, virtio or nvme. content is blank
+    for a disk of zeros, gpt for one with an empty GPT, or luks2 for one with a LUKS2 header and no partition table,
+    either of which is not empty to an installer. sector_size is the logical and physical block size in bytes.
     """
 
     name: str
     size_bytes: int
     pci_slot: int
     interface: str = "virtio"
+    content: str = "blank"
+    sector_size: int = 512
 
 
 @dataclasses.dataclass(frozen=True)
 class _Phase:
     """One boot of a multi-phase test, which keeps the target disks and the UEFI variables of the boots before it.
 
-    check runs on the host after the guest powered off, with the paths of all target disks by name, and raises
-    ValueError or OSError if they are not as expected.
+    check runs on the host after the guest powered off, with the paths of all target disks by name and that of the
+    image that the phases attach as IMAGE_DISK, and raises ValueError or OSError if they are not as expected. before
+    runs with the same paths before the phase boots, for example to record what check compares. disk_interfaces
+    attaches target disks through another controller than their own in this phase, by name.
     """
 
     name: str
@@ -592,6 +606,12 @@ class _Phase:
     boot_image: bool = True
     target_disks: tuple[str, ...] = ()
     check: Callable[[Mapping[str, pathlib.Path]], None] | None = None
+    before: Callable[[Mapping[str, pathlib.Path]], None] | None = None
+    disk_interfaces: Mapping[str, str] = dataclasses.field(default_factory=dict)
+
+
+# The key of the attached image among the disks that the checks of a phase get; target disk names have no ':'.
+IMAGE_DISK = ":image"
 
 
 def _escape_option(value: str) -> str:
@@ -602,14 +622,24 @@ def _escape_option(value: str) -> str:
 _DISK_CONTROLLERS = {"nvme": "nvme", "virtio": "virtio-blk-pci"}
 
 
-def _build_target_disk_arguments(files: _BootFiles, disks: Iterable[_TargetDisk]) -> list[str]:
+def _build_block_size_option(disk: _TargetDisk) -> str:
+    """Returns the controller option that gives disk its sector size, or nothing for 512-byte sectors."""
+    if disk.sector_size == 512:
+        return ""
+    return ",logical_block_size={0},physical_block_size={0}".format(disk.sector_size)
+
+
+def _build_target_disk_arguments(
+    files: _BootFiles, disks: Iterable[_TargetDisk], interfaces: Mapping[str, str] | None = None
+) -> list[str]:
     """Returns the QEMU arguments that attach each disk through its controller behind its own root port.
 
-    The controller reports the disk's name as its serial number. The guest's writes of zeros become holes, so that
-    the disk files stay sparse.
+    interfaces replaces the controller of a disk by name. The controller reports the disk's name as its serial number.
+    The guest's writes of zeros become holes, so that the disk files stay sparse.
     """
     arguments: list[str] = []
     for disk in disks:
+        interface = (interfaces or {}).get(disk.name, disk.interface)
         arguments += [
             "-device",
             "pcie-root-port,id={0}-port,bus=pcie.0,chassis={1},addr={1:02x}.0".format(disk.name, disk.pci_slot),
@@ -618,25 +648,27 @@ def _build_target_disk_arguments(files: _BootFiles, disks: Iterable[_TargetDisk]
                 disk.name, _escape_option(str(files.target_disk(disk.name)))
             ),
             "-device",
-            "{0},drive={1},bus={1}-port,serial={1}".format(_DISK_CONTROLLERS[disk.interface], disk.name),
+            "{0},drive={1},bus={1}-port,serial={1}".format(_DISK_CONTROLLERS[interface], disk.name)
+            + _build_block_size_option(disk),
         ]
     return arguments
 
 
-def _build_image_arguments(image: str | None, disk_interface: str) -> list[str]:
-    """Returns the QEMU arguments that attach a writable snapshot of image, which leaves the file unchanged."""
+def _build_image_arguments(image: str | None, disk_interface: str, snapshot: bool = True) -> list[str]:
+    """Returns the QEMU arguments that attach image, through a writable snapshot that leaves the file unchanged."""
     if image is None:
         return []
+    mode = "snapshot=on," if snapshot else ""
     if disk_interface == "usb":
         return [
             "-device",
             "qemu-xhci,id=xhci",
             "-drive",
-            "if=none,id=image,format=raw,snapshot=on,file=%s" % image,
+            "if=none,id=image,format=raw,%sfile=%s" % (mode, image),
             "-device",
             "usb-storage,bus=xhci.0,drive=image,removable=on",
         ]
-    return ["-drive", "if=%s,format=raw,snapshot=on,file=%s" % (disk_interface, image)]
+    return ["-drive", "if=%s,format=raw,%sfile=%s" % (disk_interface, mode, image)]
 
 
 def _build_serial_chardev(files: _BootFiles, options: _BootOptions) -> str:
@@ -647,17 +679,32 @@ def _build_serial_chardev(files: _BootFiles, options: _BootOptions) -> str:
     return chardev
 
 
+@dataclasses.dataclass(frozen=True)
+class _Machine:
+    """The executables, image, and target disks that every phase of a test boots with.
+
+    With image_writable, the phases attach a sparse copy of the image in the test's state instead of a snapshot of it,
+    so that their checks can compare what the guest wrote to it.
+    """
+
+    image: str
+    qemu: str
+    system_data: str
+    target_disks: Sequence[_TargetDisk] = ()
+    image_writable: bool = False
+
+
 def _qemu_command(
     files: _BootFiles,
+    machine: _Machine,
     image: str | None,
-    qemu: str,
-    system_data: str,
     options: _BootOptions,
     device_arguments: list[str],
 ) -> list[str]:
-    """Returns the QEMU command line; options carries absolute firmware paths.
+    """Returns the QEMU command line that attaches image, if any; options carries absolute firmware paths.
 
-    device_arguments come first, so that devices in declared PCI slots get them before QEMU places the image.
+    device_arguments come first, so that devices in declared PCI slots get them before QEMU places the image. With the
+    machine's image_writable, the guest writes to the image file itself.
     """
     expanded_arguments = [
         argument.replace("{firmware_code}", options.firmware_code or "")
@@ -668,9 +715,9 @@ def _qemu_command(
     ]
     return (
         [
-            qemu,
+            machine.qemu,
             "-L",
-            system_data,
+            machine.system_data,
         ]
         + expanded_arguments
         + list(options.accelerator_args)
@@ -683,7 +730,7 @@ def _qemu_command(
         + ["-chardev", _build_serial_chardev(files, options)]
         + list(options.serial_args)
         + ["-qmp", "unix:%s,server=on,wait=off" % _QMP_SOCKET]
-        + _build_image_arguments(image, options.disk_interface)
+        + _build_image_arguments(image, options.disk_interface, not machine.image_writable)
     )
 
 
@@ -919,8 +966,85 @@ def _make_firmware_absolute(options: _BootOptions) -> _BootOptions:
     )
 
 
+_SECTOR_BYTES = 512
+_GPT_ENTRIES = 128
+_GPT_ENTRY_BYTES = 128
+# The disk GUID of the empty GPTs that tests write onto target disks.
+_EMPTY_GPT_DISK_GUID = uuid.UUID("9028aaaa-5409-4e3b-bbff-9679bce34c3d")
+
+
+def _build_gpt_header(lbas: tuple[int, int, int, int], array: bytes) -> bytes:
+    """Returns a GPT header sector with the (current, backup, last usable, partition array) LBAs."""
+    current, backup, last_usable, entries = lbas
+    header = bytearray(_SECTOR_BYTES)
+    struct.pack_into("<8sII", header, 0, b"EFI PART", 0x00010000, 92)
+    first_usable = 2 + len(array) // _SECTOR_BYTES
+    struct.pack_into("<QQQQ", header, 24, current, backup, first_usable, last_usable)
+    header[56:72] = _EMPTY_GPT_DISK_GUID.bytes_le
+    struct.pack_into("<QIII", header, 72, entries, _GPT_ENTRIES, _GPT_ENTRY_BYTES, zlib.crc32(array))
+    struct.pack_into("<I", header, 16, zlib.crc32(header[:92]))
+    return bytes(header)
+
+
+def _write_empty_gpt(path: pathlib.Path, size: int) -> None:
+    """Writes a protective MBR and a GPT without partitions onto the disk at path, which holds zeros otherwise."""
+    last = size // _SECTOR_BYTES - 1
+    array = bytes(_GPT_ENTRIES * _GPT_ENTRY_BYTES)
+    backup_entries = last - len(array) // _SECTOR_BYTES
+    mbr = bytearray(_SECTOR_BYTES)
+    struct.pack_into("<B3sB3sII", mbr, 446, 0, b"\x00\x02\x00", 0xEE, b"\xff\xff\xff", 1, min(last, 0xFFFFFFFF))
+    mbr[510:512] = b"\x55\xaa"
+    with open(path, "r+b") as disk:
+        for offset, data in (
+            (0, bytes(mbr)),
+            (_SECTOR_BYTES, _build_gpt_header((1, last, backup_entries - 1, 2), array)),
+            (backup_entries * _SECTOR_BYTES, array),
+            (last * _SECTOR_BYTES, _build_gpt_header((last, 1, backup_entries - 1, backup_entries), array)),
+        ):
+            disk.seek(offset)
+            disk.write(data)
+
+
+def _write_luks2_header(path: pathlib.Path) -> None:
+    """Writes the binary header of a LUKS2 volume at the start of the disk at path, as libblkid and wipefs detect it."""
+    header = bytearray(4096)
+    header[0:6] = b"LUKS\xba\xbe"
+    # The version, the header size and the sequence ID, then the checksum algorithm and the UUID; the header is at 0.
+    struct.pack_into(">HQQ", header, 6, 2, 16384, 1)
+    header[0x48:0x4E] = b"sha256"
+    header[0xA8 : 0xA8 + 36] = str(_EMPTY_GPT_DISK_GUID).encode()
+    with open(path, "r+b") as disk:
+        disk.write(header)
+
+
+def _copy_sparse(source: StrPath, destination: pathlib.Path) -> None:
+    """Copies source to destination, leaving holes where source has them."""
+    with open(source, "rb") as reader, open(destination, "wb") as writer:
+        size = os.fstat(reader.fileno()).st_size
+        writer.truncate(size)
+        offset = 0
+        while offset < size:
+            try:
+                data = os.lseek(reader.fileno(), offset, os.SEEK_DATA)
+            except OSError as error:
+                if error.errno == errno.ENXIO:
+                    break
+                raise
+            hole = os.lseek(reader.fileno(), data, os.SEEK_HOLE)
+            reader.seek(data)
+            writer.seek(data)
+            remaining = hole - data
+            while remaining:
+                chunk = reader.read(min(1 << 20, remaining))
+                if not chunk:
+                    break
+                writer.write(chunk)
+                remaining -= len(chunk)
+            offset = hole
+
+
 def _prepare_state(files: _BootFiles, options: _BootOptions, target_disks: Iterable[_TargetDisk]) -> None:
-    """Runs the kernel preflight and creates the UEFI variable store and the blank, sparse target disks of a test."""
+    """Runs the kernel preflight and creates the UEFI variable store and the sparse target disks of a test."""
     if options.kernel_preflight:
         diagnostics.run_kernel_preflight(options.kernel_preflight, "QEMU boot test")
     if options.firmware_vars:
@@ -931,6 +1055,10 @@ def _prepare_state(files: _BootFiles, options: _BootOptions, target_disks: Itera
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "wb") as blank:
             blank.truncate(disk.size_bytes)
+        if disk.content == "gpt":
+            _write_empty_gpt(path, disk.size_bytes)
+        elif disk.content == "luks2":
+            _write_luks2_header(path)
 
 
 @contextlib.contextmanager
@@ -1021,51 +1149,48 @@ def _run_boot(
             (files.scratch / _QMP_SOCKET).unlink()
 
 
-@dataclasses.dataclass(frozen=True)
-class _Machine:
-    """The executables, image, and target disks that every phase of a test boots with."""
-
-    qemu: str
-    system_data: str
-    image: str
-    target_disks: Sequence[_TargetDisk] = ()
+def _list_disks(files: _BootFiles, machine: _Machine) -> dict[str, pathlib.Path]:
+    """Returns the paths of the target disks by name and that of the attached image as IMAGE_DISK."""
+    disks = {disk.name: files.target_disk(disk.name) for disk in machine.target_disks}
+    disks[IMAGE_DISK] = files.image_copy if machine.image_writable else pathlib.Path(machine.image)
+    return disks
 
 
 def _prepare_phase(
     files: _BootFiles, machine: _Machine, phase: _Phase, options: _BootOptions, first: bool
 ) -> list[str]:
-    """Prepares the test's state in its first phase and returns the QEMU command of phase."""
+    """Prepares the test's state in its first phase, runs the phase's before, and returns the QEMU command of phase."""
     if first:
         _prepare_state(files, options, machine.target_disks)
+        if machine.image_writable:
+            _copy_sparse(machine.image, files.image_copy)
+    if phase.before:
+        try:
+            phase.before(_list_disks(files, machine))
+        except (OSError, ValueError) as error:
+            files.fail("TARGET_DISK_FAILURE", str(error), include_firmware_log=False)
     disks = {disk.name: disk for disk in machine.target_disks}
+    image = str(files.image_copy) if machine.image_writable else machine.image
     return _qemu_command(
         files,
-        machine.image if phase.boot_image else None,
-        machine.qemu,
-        machine.system_data,
+        machine,
+        image if phase.boot_image else None,
         options,
-        _build_target_disk_arguments(files, [disks[name] for name in phase.target_disks])
+        _build_target_disk_arguments(files, [disks[name] for name in phase.target_disks], phase.disk_interfaces)
         + _share_arguments(files, options),
     )
 
 
 def _boot(image: str, qemu: str, system_data: str, options: _BootOptions, host: _BootHost = _HOST) -> None:
-    _boot_phases(image, qemu, system_data, (_Phase("", options),), host=host)
+    _boot_phases(_Machine(image, qemu, system_data), (_Phase("", options),), host=host)
 
 
-def _boot_phases(
-    image: str,
-    qemu: str,
-    system_data: str,
-    phases: Sequence[_Phase],
-    target_disks: Sequence[_TargetDisk] = (),
-    host: _BootHost = _HOST,
-) -> None:
+def _boot_phases(machine: _Machine, phases: Sequence[_Phase], host: _BootHost = _HOST) -> None:
     """Boots each phase in its own QEMU process, keeping the target disks and the UEFI variables across phases.
 
-    The first phase runs the kernel preflight and copies the UEFI variable store; a named phase keeps its scratch
-    files, and the test outputs its logs, in a directory of that name. A phase's check runs after it passed, and a
-    failed check ends the test.
+    The first phase runs the kernel preflight and copies the UEFI variable store, and with the machine's image_writable
+    the image; a named phase keeps its scratch files, and the test outputs its logs, in a directory of that name. A
+    phase's check runs after it passed, and a failed check ends the test.
     """
     for phase in phases:
         _validate_deadlines(
@@ -1074,14 +1199,19 @@ def _boot_phases(
             shutdown_timeout_seconds=phase.options.shutdown_timeout_seconds,
         )
     scratch = pathlib.Path(os.environ.get("TEST_TMPDIR", "boot-test-state"))
-    machine = _Machine(os.path.abspath(qemu), os.path.abspath(system_data), os.path.abspath(image), target_disks)
+    machine = dataclasses.replace(
+        machine,
+        image=os.path.abspath(machine.image),
+        qemu=os.path.abspath(machine.qemu),
+        system_data=os.path.abspath(machine.system_data),
+    )
     for index, phase in enumerate(phases):
         options = _make_firmware_absolute(phase.options)
         files = _BootFiles(scratch / phase.name, options.diagnostic_bytes, scratch, phase.name)
         _run_boot(files, options, host, functools.partial(_prepare_phase, files, machine, phase, options, index == 0))
         if phase.check:
             try:
-                phase.check({disk.name: files.target_disk(disk.name) for disk in target_disks})
+                phase.check(_list_disks(files, machine))
             except (OSError, ValueError) as error:
                 files.fail("TARGET_DISK_FAILURE", str(error), include_firmware_log=False)
 
@@ -1113,6 +1243,15 @@ def _find_first_data_offset(path: StrPath) -> int | None:
     return None
 
 
+def _read_table(name: str, path: StrPath) -> list[partition_metadata.GptEntry]:
+    """Returns the used GPT entries of the disk name at path; raises ValueError with the reason without a valid GPT."""
+    metadata = partition_metadata if TYPE_CHECKING else _load_sibling(__file__, "partition_metadata")
+    try:
+        return metadata.read_table(path)[1]
+    except ValueError as error:
+        raise ValueError("%s has no valid GPT: %s" % (name, error)) from None
+
+
 def _make_disk_check(
     partition_labels: Mapping[str, Sequence[str]], blank: Iterable[str]
 ) -> Callable[[Mapping[str, pathlib.Path]], None]:
@@ -1127,15 +1266,138 @@ def _make_disk_check(
             offset = _find_first_data_offset(disks[name])
             if offset is not None:
                 raise ValueError("target disk %r is not blank: it has data at byte %d" % (name, offset))
-        metadata = partition_metadata if TYPE_CHECKING else _load_sibling(__file__, "partition_metadata")
         for name, expected in sorted(partition_labels.items()):
-            try:
-                _, partitions = metadata.read_partitions(disks[name])
-            except ValueError as error:
-                raise ValueError("target disk %r has no valid GPT: %s" % (name, error)) from None
-            labels = [partition["label"] for partition in partitions]
+            labels = [partition["label"] for partition in _read_table("target disk %r" % name, disks[name])]
             if labels != list(expected):
                 raise ValueError("target disk %r has partitions %r, expected %r" % (name, labels, list(expected)))
+
+    return check
+
+
+def _hash_range(path: StrPath, offset: int, size: int) -> str:
+    """Returns the SHA-256 of size bytes of the file at path from offset."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        file.seek(offset)
+        while size:
+            chunk = file.read(min(1 << 20, size))
+            if not chunk:
+                raise ValueError("%s ends before byte %d" % (path, offset + size))
+            digest.update(chunk)
+            size -= len(chunk)
+    return digest.hexdigest()
+
+
+def _hash_file(path: StrPath) -> str:
+    return _hash_range(path, 0, os.path.getsize(path))
+
+
+def _describe_table(entries: Iterable[partition_metadata.GptEntry]) -> str:
+    return "; ".join(
+        "{number}: {label} type {type_guid} UUID {uuid} at {start_bytes} size {size_bytes} "
+        "attributes {attributes:#x}".format(**entry)
+        for entry in entries
+    )
+
+
+def _compare_partitions(
+    name: str, path: StrPath, image: StrPath, entries: Iterable[partition_metadata.GptEntry]
+) -> None:
+    """Raises ValueError unless each of entries holds the same bytes in the file at path as in image."""
+    for entry in entries:
+        start, size = entry["start_bytes"], entry["size_bytes"]
+        if _hash_range(path, start, size) != _hash_range(image, start, size):
+            raise ValueError(
+                "partition %d (%s) of %s differs from the image's" % (entry["number"], entry["label"], name)
+            )
+
+
+def _check_installed(name: str, disk: StrPath, release_image: StrPath) -> None:
+    """Raises ValueError unless the target disk has the release image's partition table and its partitions' bytes.
+
+    The disk may be larger than the image, and its backup GPT is at its own end. Inactive A/B slots labelled _empty hold
+    nothing, so their bytes are not compared.
+    """
+    expected = _read_table("the release image", release_image)
+    actual = _read_table("target disk %r" % name, disk)
+    if actual != expected:
+        raise ValueError(
+            "target disk %r has the partitions %s, but the release image %s"
+            % (name, _describe_table(actual), _describe_table(expected))
+        )
+    gpt_names = gpt if TYPE_CHECKING else _load_sibling(__file__, "gpt_partitions")
+    copied = [entry for entry in expected if entry["label"] != gpt_names.EMPTY_SLOT_LABEL]
+    _compare_partitions("target disk %r" % name, disk, release_image, copied)
+
+
+def _check_image_unchanged(image: StrPath, original: StrPath) -> None:
+    """Raises ValueError unless the attached image has the original's partition table and partitions apart from its ESP.
+
+    Booting changes the ESP: systemd-boot counts boot tries in file names and writes a random seed.
+    """
+    expected = _read_table("the image", original)
+    actual = _read_table("the attached image", image)
+    if actual != expected:
+        raise ValueError(
+            "the attached image has the partitions %s, not %s" % (_describe_table(actual), _describe_table(expected))
+        )
+    gpt_names = gpt if TYPE_CHECKING else _load_sibling(__file__, "gpt_partitions")
+    kept = [entry for entry in expected if entry["type_guid"] != gpt_names.ESP]
+    _compare_partitions("the attached image", image, original, kept)
+
+
+@dataclasses.dataclass(frozen=True)
+class _InstallExpectations:
+    """What an install phase must leave on the disks, checked on the host after it.
+
+    installed lists the target disks that must hold the release image; unchanged those whose bytes must be as before the
+    phase; image_unchanged requires the attached image to be unchanged apart from its ESP, compared with original_image.
+    """
+
+    installed: Sequence[str] = ()
+    unchanged: Sequence[str] = ()
+    image_unchanged: bool = False
+    release_image: str | None = None
+    original_image: str | None = None
+
+
+def _make_install_checks(
+    expectations: _InstallExpectations,
+) -> tuple[Callable[[Mapping[str, pathlib.Path]], None], Callable[[Mapping[str, pathlib.Path]], None]]:
+    """Returns the (before, check) pair of a phase that records the disks to compare and then checks expectations."""
+    digests: dict[str, str] = {}
+
+    def before(disks: Mapping[str, pathlib.Path]) -> None:
+        for name in expectations.unchanged:
+            digests[name] = _hash_file(disks[name])
+
+    def check(disks: Mapping[str, pathlib.Path]) -> None:
+        for name in expectations.unchanged:
+            if _hash_file(disks[name]) != digests[name]:
+                raise ValueError("target disk %r changed" % name)
+        for name in expectations.installed:
+            if expectations.release_image is None:
+                raise ValueError("the configuration has no release image to compare target disk %r with" % name)
+            _check_installed(name, disks[name], expectations.release_image)
+        if expectations.image_unchanged:
+            if expectations.original_image is None:
+                raise ValueError("the configuration has no original image to compare the attached image with")
+            _check_image_unchanged(disks[IMAGE_DISK], expectations.original_image)
+
+    return before, check
+
+
+def _combine_checks(
+    checks: Sequence[Callable[[Mapping[str, pathlib.Path]], None] | None],
+) -> Callable[[Mapping[str, pathlib.Path]], None] | None:
+    """Returns a check that runs every check that is not None in order, or None without one."""
+    present = [check for check in checks if check]
+    if not present:
+        return None
+
+    def check(disks: Mapping[str, pathlib.Path]) -> None:
+        for each in present:
+            each(disks)
 
     return check
 
@@ -1179,9 +1441,20 @@ def _parse_options(config: Mapping[str, Any]) -> _BootOptions:
 def _parse_phases(config: Mapping[str, Any], options: _BootOptions) -> list[_Phase]:
     """Returns the phases of a multi-phase configuration, each with options and its own markers and serial input."""
     phases = []
+    release_image = _optional_runfile(config, "release_image")
     for phase in config["phases"]:
         partition_labels = phase.get("expect_partition_labels", {})
         blank = phase.get("expect_blank", ())
+        expectations = _InstallExpectations(
+            installed=tuple(phase.get("expect_installed", ())),
+            unchanged=tuple(phase.get("expect_unchanged", ())),
+            image_unchanged=phase.get("expect_image_unchanged", False),
+            release_image=release_image,
+            original_image=_optional_runfile(config, "image") if phase.get("expect_image_unchanged") else None,
+        )
+        before, install_check = None, None
+        if expectations.installed or expectations.unchanged or expectations.image_unchanged:
+            before, install_check = _make_install_checks(expectations)
         phases.append(
             _Phase(
                 phase["name"],
@@ -1190,10 +1463,15 @@ def _parse_phases(config: Mapping[str, Any], options: _BootOptions) -> list[_Pha
                     readiness_marker=phase["readiness_marker"],
                     progress_markers=tuple(phase.get("progress_markers", ())),
                     serial_input=tuple((marker, text) for marker, text in phase.get("serial_input", ())),
+                    boot_timeout_seconds=phase.get("boot_timeout_seconds", options.boot_timeout_seconds),
                 ),
                 boot_image=phase["boot_image"],
                 target_disks=tuple(phase["target_disks"]),
-                check=_make_disk_check(partition_labels, blank) if partition_labels or blank else None,
+                check=_combine_checks(
+                    [_make_disk_check(partition_labels, blank) if partition_labels or blank else None, install_check]
+                ),
+                before=before,
+                disk_interfaces=dict(phase.get("disk_interfaces", {})),
             )
         )
     return phases
@@ -1210,16 +1488,19 @@ def main() -> None:
     if "phases" not in config:
         _boot(image, qemu, system_data, options)
         return
-    _boot_phases(
-        image,
-        qemu,
-        system_data,
-        _parse_phases(config, options),
-        [
-            _TargetDisk(disk["name"], disk["size_bytes"], disk["pci_slot"], disk["interface"])
-            for disk in config["target_disks"]
-        ],
-    )
+    target_disks = [
+        _TargetDisk(
+            disk["name"],
+            disk["size_bytes"],
+            disk["pci_slot"],
+            disk["interface"],
+            disk.get("content", "blank"),
+            disk.get("sector_size", 512),
+        )
+        for disk in config["target_disks"]
+    ]
+    machine = _Machine(image, qemu, system_data, target_disks, config.get("image_writable", False))
+    _boot_phases(machine, _parse_phases(config, options))
 
 
 if __name__ == "__main__":

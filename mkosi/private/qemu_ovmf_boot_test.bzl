@@ -282,7 +282,9 @@ def qemu_ovmf_boot_test(name, image, secure_boot = False, timeout = "moderate", 
 _TARGET_DISK_NAME_CHARACTERS = "abcdefghijklmnopqrstuvwxyz0123456789-"
 _MAX_TARGET_DISK_NAME_LENGTH = 20
 _TARGET_DISK_INTERFACES = ["nvme", "virtio"]
-_TARGET_DISK_KEYS = ["interface", "name", "pci_slot", "size_mib"]
+_TARGET_DISK_CONTENTS = ["blank", "gpt", "luks2"]
+_TARGET_DISK_SECTOR_SIZES = [512, 4096]
+_TARGET_DISK_KEYS = ["content", "interface", "name", "pci_slot", "sector_size", "size_mib"]
 
 # q35 keeps slot 0 of pcie.0 for its host bridge and slot 31 for the LPC, SATA and SMBus functions.
 _MIN_PCI_SLOT = 1
@@ -292,8 +294,13 @@ _PHASE_NAME_CHARACTERS = "abcdefghijklmnopqrstuvwxyz0123456789-"
 _MAX_PHASE_NAME_LENGTH = 32
 _PHASE_KEYS = [
     "boot_image",
+    "boot_timeout_seconds",
+    "disk_interfaces",
     "expect_blank",
+    "expect_image_unchanged",
+    "expect_installed",
     "expect_partition_labels",
+    "expect_unchanged",
     "name",
     "progress_markers",
     "readiness_marker",
@@ -306,6 +313,19 @@ def _is_valid_name(value, characters, max_length):
     return (type(value) == "string" and 0 < len(value) and len(value) <= max_length and
             not value.strip(characters) and value[0].isalpha())
 
+def _validate_disk_options(name, disk):
+    """Validates the optional interface and content of the target disk name and returns them as a dict."""
+    interface = disk.get("interface", "virtio")
+    if interface not in _TARGET_DISK_INTERFACES:
+        fail("target disk %r needs an interface of %s, got %r" % (name, _TARGET_DISK_INTERFACES, interface))
+    content = disk.get("content", "blank")
+    if content not in _TARGET_DISK_CONTENTS:
+        fail("target disk %r needs a content of %s, got %r" % (name, _TARGET_DISK_CONTENTS, content))
+    sector_size = disk.get("sector_size", 512)
+    if sector_size not in _TARGET_DISK_SECTOR_SIZES:
+        fail("target disk %r needs a sector_size of %s, got %r" % (name, _TARGET_DISK_SECTOR_SIZES, sector_size))
+    return {"content": content, "interface": interface, "sector_size": sector_size}
+
 def _validate_target_disks(disks):
     """Validates target_disks and returns their boot_test.py configuration, in their declared order."""
     if type(disks) != "list":
@@ -316,7 +336,7 @@ def _validate_target_disks(disks):
         if (type(disk) != "dict" or [key for key in ["name", "pci_slot", "size_mib"] if key not in disk] or
             [key for key in disk if key not in _TARGET_DISK_KEYS]):
             fail("each target_disks entry must have the keys name, pci_slot and size_mib, and optionally interface, " +
-                 "got %r" % (disk,))
+                 "content and sector_size, got %r" % (disk,))
         name = disk["name"]
         if not _is_valid_name(name, _TARGET_DISK_NAME_CHARACTERS, _MAX_TARGET_DISK_NAME_LENGTH):
             fail("target disk name %r must be 1 to %d lowercase letters, digits or '-', starting with a letter" % (
@@ -333,11 +353,7 @@ def _validate_target_disks(disks):
         if slot in slots:
             fail("target disks %r and %r have the same pci_slot %d" % (slots[slot], name, slot))
         slots[slot] = name
-        interface = disk.get("interface", "virtio")
-        if interface not in _TARGET_DISK_INTERFACES:
-            fail("target disk %r needs an interface of %s, got %r" % (name, _TARGET_DISK_INTERFACES, interface))
-        validated.append({
-            "interface": interface,
+        validated.append(_validate_disk_options(name, disk) | {
             "name": name,
             "pci_slot": slot,
             "size_bytes": disk["size_mib"] * 1024 * 1024,
@@ -373,8 +389,46 @@ def _validate_serial_input(phase_name, pairs):
         ))
     return pairs
 
-def _validate_phase(phase, disks, readiness_marker):
-    """Validates one phase and returns its boot_test.py configuration."""
+def _validate_disk_interfaces(phase_name, interfaces, disks):
+    """Fails unless interfaces maps target disks to controllers; returns interfaces."""
+    if type(interfaces) != "dict":
+        fail("phase %r: disk_interfaces must map target disks to interfaces, got %r" % (phase_name, interfaces))
+    _validate_disk_names(phase_name, "disk_interfaces", sorted(interfaces.keys()), disks)
+    for disk, interface in interfaces.items():
+        if interface not in _TARGET_DISK_INTERFACES:
+            fail("phase %r: disk_interfaces gives %r the interface %r, not one of %s" % (
+                phase_name,
+                disk,
+                interface,
+                _TARGET_DISK_INTERFACES,
+            ))
+    return interfaces
+
+def _validate_phase_checks(phase, name, disks):
+    """Validates the expectations of the phase name about the disks after it and returns them as a dict."""
+    image_unchanged = phase.get("expect_image_unchanged", False)
+    if type(image_unchanged) != "bool":
+        fail("phase %r: expect_image_unchanged must be True or False, got %r" % (name, image_unchanged))
+    labels = phase.get("expect_partition_labels", {})
+    if type(labels) != "dict":
+        fail("phase %r: expect_partition_labels must map target disks to lists of labels, got %r" % (name, labels))
+    _validate_disk_names(name, "expect_partition_labels", sorted(labels.keys()), disks)
+    return {
+        "expect_blank": _validate_disk_names(name, "expect_blank", phase.get("expect_blank", []), disks),
+        "expect_image_unchanged": image_unchanged,
+        "expect_installed": _validate_disk_names(name, "expect_installed", phase.get("expect_installed", []), disks),
+        "expect_partition_labels": {
+            disk: _validate_strings(name, "expect_partition_labels of " + disk, disk_labels, allow_empty = True)
+            for disk, disk_labels in labels.items()
+        },
+        "expect_unchanged": _validate_disk_names(name, "expect_unchanged", phase.get("expect_unchanged", []), disks),
+    }
+
+def _validate_phase(phase, disks, defaults):
+    """Validates one phase and returns its boot_test.py configuration.
+
+    defaults is a struct with the readiness_marker and boot_timeout_seconds of phases that do not set their own.
+    """
     if type(phase) != "dict" or "name" not in phase or [key for key in phase if key not in _PHASE_KEYS]:
         fail("each phases entry must be a dict with a name and only the keys %s, got %r" % (_PHASE_KEYS, phase))
     name = phase["name"]
@@ -389,20 +443,16 @@ def _validate_phase(phase, disks, readiness_marker):
     target_disks = _validate_disk_names(name, "target_disks", phase.get("target_disks", disks), disks)
     if not boot_image and not target_disks:
         fail("phase %r attaches neither the image nor a target disk" % name)
-    marker = phase.get("readiness_marker", readiness_marker)
+    marker = phase.get("readiness_marker", defaults.readiness_marker)
     if type(marker) != "string" or not marker:
         fail("phase %r: readiness_marker must not be empty" % name)
-    labels = phase.get("expect_partition_labels", {})
-    if type(labels) != "dict":
-        fail("phase %r: expect_partition_labels must map target disks to lists of labels, got %r" % (name, labels))
-    _validate_disk_names(name, "expect_partition_labels", sorted(labels.keys()), disks)
-    return {
+    boot_timeout = phase.get("boot_timeout_seconds", defaults.boot_timeout_seconds)
+    if type(boot_timeout) != "int" or boot_timeout <= 0:
+        fail("phase %r: boot_timeout_seconds must be a positive integer, got %r" % (name, boot_timeout))
+    return _validate_phase_checks(phase, name, disks) | {
         "boot_image": boot_image,
-        "expect_blank": _validate_disk_names(name, "expect_blank", phase.get("expect_blank", []), disks),
-        "expect_partition_labels": {
-            disk: _validate_strings(name, "expect_partition_labels of " + disk, disk_labels, allow_empty = True)
-            for disk, disk_labels in labels.items()
-        },
+        "boot_timeout_seconds": boot_timeout,
+        "disk_interfaces": _validate_disk_interfaces(name, phase.get("disk_interfaces", {}), disks),
         "name": name,
         "progress_markers": _validate_strings(name, "progress_markers", phase.get("progress_markers", [])),
         "readiness_marker": marker,
@@ -410,11 +460,14 @@ def _validate_phase(phase, disks, readiness_marker):
         "target_disks": target_disks,
     }
 
-def _validate_phases(phases, disks, readiness_marker):
-    """Validates phases and returns their boot_test.py configuration, in their declared order."""
+def _validate_phases(phases, disks, defaults):
+    """Validates phases and returns their boot_test.py configuration, in their declared order.
+
+    defaults is a struct with the readiness_marker and boot_timeout_seconds of phases that do not set their own.
+    """
     if type(phases) != "list" or not phases:
         fail("phases must be a nonempty list of dicts, got %r" % (phases,))
-    validated = [_validate_phase(phase, disks, readiness_marker) for phase in phases]
+    validated = [_validate_phase(phase, disks, defaults) for phase in phases]
     names = [phase["name"] for phase in validated]
     for index, name in enumerate(names):
         if name in names[:index]:
@@ -425,8 +478,12 @@ def _qemu_ovmf_phases_config_impl(ctx):
     info, image = _require_raw_image(ctx)
     validate_lifecycle(ctx)
     target_disks = _validate_target_disks(json.decode(ctx.attr.target_disks))
-    phases = _validate_phases(json.decode(ctx.attr.phases), [disk["name"] for disk in target_disks], ctx.attr.readiness_marker)
-    validate_deadlines(ctx, boots = len(phases))
+    phases = _validate_phases(
+        json.decode(ctx.attr.phases),
+        [disk["name"] for disk in target_disks],
+        struct(readiness_marker = ctx.attr.readiness_marker, boot_timeout_seconds = ctx.attr.boot_timeout_seconds),
+    )
+    validate_deadlines(ctx, [phase["boot_timeout_seconds"] for phase in phases])
 
     guest, config, firmware_files = _make_firmware_config(ctx, info, image)
     config = config | {
@@ -440,7 +497,8 @@ qemu_ovmf_phases_config = rule(
     implementation = _qemu_ovmf_phases_config_impl,
     doc = """Writes the configuration of a qemu_ovmf_phases_test, which declares it as `<name>_config`.
 
-The deadlines apply to every phase, and all phases together with the cleanup margin must fit test_timeout.""",
+The QMP and shutdown deadlines apply to every phase, and boot_timeout_seconds to every phase that does not set its
+own; the deadlines of all phases together with the cleanup margin must fit test_timeout.""",
     attrs = adapter_attrs(
         machine = None,
         shutdown_timeout_seconds = 30,
@@ -457,13 +515,22 @@ The deadlines apply to every phase, and all phases together with the cleanup mar
 - `name`: 1 to 32 lowercase letters, digits or `-`, starting with a letter.
 - `boot_image`: Whether the phase attaches the image, through `image_interface`; default true.
 - `target_disks`: Names of the target disks that the phase attaches; default all of them.
+- `disk_interfaces`: Target disk names mapped to the interface, `virtio` or `nvme`, through which this phase attaches
+  them instead of their own.
 - `readiness_marker`: Exact serial marker of the phase; default the test's readiness_marker.
+- `boot_timeout_seconds`: Deadline of the readiness marker of the phase; default the test's boot_timeout_seconds.
 - `progress_markers`: Exact serial markers that must appear in this order before readiness_marker.
 - `serial_input`: `[marker, text]` pairs; once a marker appears after the previous pair's marker, and before
   readiness, its text is typed into the serial console.
 - `expect_partition_labels`: Target disk names mapped to the labels that the partitions of their GPT must have, in
   table order, after the phase.
-- `expect_blank`: Names of the target disks that must still hold only zeros after the phase.""",
+- `expect_blank`: Names of the target disks that must still hold only zeros after the phase.
+- `expect_unchanged`: Names of the target disks whose bytes must be the same after the phase as before it.
+- `expect_installed`: Names of the target disks that must hold the release image after the phase: its partition
+  table apart from the disk size, and the bytes of every partition not labelled `_empty`. Only
+  qemu_ovmf_install_test sets it.
+- `expect_image_unchanged`: Whether the image must keep its partition table and every partition except its ESP.
+  Only qemu_ovmf_install_test sets it.""",
         ),
         "target_disks": attr.string(
             default = "[]",
@@ -474,7 +541,12 @@ The deadlines apply to every phase, and all phases together with the cleanup mar
 - `pci_slot`: Slot, 1 to 30, of the PCI Express root port on the root bus behind which the disk's controller sits, so
   that its udev DEVPATH starts with `/devices/pci0000:00/0000:00:<pci_slot in hex>.0/`.
 - `interface`: The disk's controller, `virtio` (the default) for virtio-blk or `nvme`. OVMF does not reliably read
-  QEMU's NVMe disks on a busy host, so a phase that boots from a target disk needs `virtio`.""",
+  QEMU's NVMe disks on a busy host, so a phase that boots from a target disk needs `virtio`, for example through the
+  phase's `disk_interfaces`.
+- `content`: `blank` (the default) for a disk of zeros, `gpt` for one with a protective MBR and a GPT without
+  partitions, or `luks2` for one with a LUKS2 header and no partition table; an installer must treat either as not
+  empty.
+- `sector_size`: The disk's logical and physical block size, 512 (the default) or 4096 bytes.""",
         ),
     },
     provides = [QemuBootConfigInfo],
@@ -512,4 +584,165 @@ def qemu_ovmf_phases_test(name, image, phases, target_disks = [], secure_boot = 
             "@rules_mkosi//mkosi/private:partition_metadata.py",
         ],
         **(kwargs | _secure_boot_firmware(secure_boot))
+    )
+
+_INSTALLED_MARKER = "rules_mkosi: installed "
+_INSTALL_FAILED_MARKER = "rules_mkosi: install failed: "
+_FAILURE_CODE_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+_HEX_DIGITS = "0123456789abcdef"
+
+def _format_root_port(slot):
+    """Returns the DEVPATH prefix of the devices behind the PCI Express root port in slot of pcie.0."""
+    return "/devices/pci0000:00/0000:00:%s%s.0/" % (_HEX_DIGITS[slot // 16], _HEX_DIGITS[slot % 16])
+
+def _list_install_phases(ctx, target_disks):
+    """Returns the phases of an install test: the boot of the medium and, when it installs, that of the target alone."""
+    disks = {disk["name"]: disk for disk in target_disks}
+    target = ctx.attr.expected_target
+    failure = ctx.attr.expected_failure
+    if bool(target) == bool(failure):
+        fail("set exactly one of expected_target and expected_failure")
+    if target and target not in disks:
+        fail("expected_target %r is not one of the target_disks %r" % (target, sorted(disks.keys())))
+    if failure and (not failure.startswith("INSTALLER_") or failure.strip(_FAILURE_CODE_CHARACTERS)):
+        fail("expected_failure %r must be an installer error code such as INSTALLER_TARGET_NOT_EMPTY" % failure)
+    others = [disk for disk in target_disks if disk["name"] != target]
+    install = {
+        "boot_timeout_seconds": ctx.attr.install_timeout_seconds,
+        "expect_blank": [disk["name"] for disk in others if disk["content"] == "blank"],
+        "expect_image_unchanged": True,
+        "expect_unchanged": [disk["name"] for disk in others if disk["content"] != "blank"],
+        "name": "install",
+    }
+    if failure:
+        return [install | {"readiness_marker": _INSTALL_FAILED_MARKER + failure + ": "}]
+    return [
+        install | {
+            "expect_installed": [target],
+            "progress_markers": [_INSTALLED_MARKER],
+            "readiness_marker": " on " + _format_root_port(disks[target]["pci_slot"]),
+        },
+        {
+            "boot_image": False,
+            # OVMF boots reliably from virtio-blk disks, but not always from QEMU's NVMe disks on a busy host.
+            "disk_interfaces": {target: "virtio"},
+            "name": "installed",
+            "target_disks": [target],
+        },
+    ]
+
+def _qemu_ovmf_install_config_impl(ctx):
+    medium = ctx.attr.image[InstallerMediumInfo]
+    validate_lifecycle(ctx)
+    if ctx.attr.install_timeout_seconds <= 0:
+        fail("install_timeout_seconds must be positive")
+    target_disks = _validate_target_disks(json.decode(ctx.attr.target_disks))
+    if not target_disks:
+        fail("target_disks must list at least one disk")
+    phases = _validate_phases(
+        _list_install_phases(ctx, target_disks),
+        [disk["name"] for disk in target_disks],
+        struct(readiness_marker = ctx.attr.readiness_marker, boot_timeout_seconds = ctx.attr.boot_timeout_seconds),
+    )
+    validate_deadlines(ctx, [phase["boot_timeout_seconds"] for phase in phases])
+
+    guest, config, firmware_files = _make_firmware_config(ctx, medium, medium.raw_image)
+    release_image = medium.image.raw_image
+    config = config | {
+        "disk_interface": "usb",
+        "image_writable": True,
+        "phases": phases,
+        "release_image": release_image.short_path,
+        "target_disks": target_disks,
+    }
+    return boot_config_outputs(
+        ctx,
+        guest,
+        config,
+        medium.raw_image,
+        firmware_files = firmware_files,
+        extra_files = [release_image],
+    )
+
+qemu_ovmf_install_config = rule(
+    implementation = _qemu_ovmf_install_config_impl,
+    doc = """Writes the configuration of a qemu_ovmf_install_test, which declares it as `<name>_config`.
+
+The QMP and shutdown deadlines apply to both boots, install_timeout_seconds to the medium's and boot_timeout_seconds to
+the installed disk's; together with the cleanup margin they must fit test_timeout.""",
+    attrs = adapter_attrs(
+        machine = None,
+        shutdown_timeout_seconds = 30,
+    ) | _FIRMWARE_ATTRS | {
+        "expected_failure": attr.string(
+            doc = """Error code with which the installer must stop, such as `INSTALLER_TARGET_NOT_EMPTY`, instead of
+installing; excludes expected_target.
+
+The medium's boot must then print `rules_mkosi: install failed: <expected_failure>: ` and power off, and every target
+disk and every partition of the medium except its ESP must be unchanged.""",
+        ),
+        "expected_target": attr.string(
+            doc = """Name of the target disk that the medium must install the release onto; excludes expected_failure.
+
+The medium's boot must print `rules_mkosi: installed <release> on <DEVPATH>` with the DEVPATH below the disk's root
+port and power off. The disk must then have the release image's partition table, apart from the disk size, and the
+bytes of every partition not labelled `_empty`; every other blank target disk must still be blank, every other
+target disk unchanged, and every partition of the medium except its ESP unchanged. Then the disk alone, attached
+through virtio-blk, must boot to readiness_marker.""",
+        ),
+        "image": attr.label(
+            mandatory = True,
+            providers = [InstallerMediumInfo],
+            doc = "installer_medium to boot as a USB drive; the test attaches a writable copy of its raw_image.",
+        ),
+        "install_timeout_seconds": attr.int(
+            default = 480,
+            doc = "Seconds that the medium may take after QMP is ready until the installer reports its result.",
+        ),
+        "target_disks": attr.string(
+            mandatory = True,
+            doc = """JSON list of the target disks, as for qemu_ovmf_phases_config.target_disks: dicts with `name`,
+`size_mib`, `pci_slot`, and optionally `interface`, `content` and `sector_size`.""",
+        ),
+    },
+    provides = [QemuBootConfigInfo],
+    toolchains = [QEMU_TOOLCHAIN_TYPE],
+)
+
+def qemu_ovmf_install_test(name, medium, target_disks, timeout = "long", tags = [], **kwargs):
+    """Boots an installation medium as a USB drive with target disks, checks what it installs, and boots the result.
+
+    The medium's boot runs the installer of the self-installing release unattended, without Secure Boot: it must
+    install onto expected_target, or stop with expected_failure. The test then checks the target disks and the medium
+    on the host, and boots the installed disk alone with the same UEFI variables until the release's readiness_marker.
+    Each disk is a sparse file behind its own PCI Express root port in its declared slot, so that the medium's
+    `target_devpaths` select it by DEVPATH as on a device; with two NVMe disks behind root ports in slots 6 and 7,
+    `/devices/pci0000:00/0000:00:06.0/*` selects the first. The logs of the two boots are written to the directories
+    `install` and `installed` of the test's undeclared outputs.
+
+    Args:
+      name: Name of the test. The configuration target is `<name>_config`.
+      medium: installer_medium of a release built with self_installing = True.
+      target_disks: List of dicts, each with `name` (1 to 20 lowercase letters, digits or `-`, starting with a letter,
+        also the disk's serial number), `size_mib`, `pci_slot` (1 to 30), and optionally `interface` (`virtio`, the
+        default, or `nvme`), `content` (`blank`, the default, `gpt` for a disk with an empty GPT, or `luks2` for one
+        with a LUKS2 header and no partition table, neither of which is empty to the installer) and `sector_size`
+        (512, the default, or 4096 bytes).
+      timeout: Bazel timeout category of the test, passed to the configuration as test_timeout.
+      tags: Tags of the test.
+      **kwargs: Further attributes of qemu_ovmf_install_config: expected_target or expected_failure, and for example
+        readiness_marker, install_timeout_seconds or machine_args.
+    """
+    boot_test(
+        name = name,
+        config_rule = qemu_ovmf_install_config,
+        timeout = timeout,
+        tags = tags,
+        image = medium,
+        target_disks = json.encode(target_disks),
+        scripts = [
+            "@rules_mkosi//mkosi/private:gpt_partitions.py",
+            "@rules_mkosi//mkosi/private:partition_metadata.py",
+        ],
+        **kwargs
     )

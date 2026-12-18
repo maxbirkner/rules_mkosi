@@ -52,6 +52,8 @@ mkosi combines the base `.cmdline` with each profile's `Cmdline=`, so every prof
 ## Install mode
 
 `mkosi_image(self_installing = True)` adds the installer to the image's root through the existing `rootfs_payloads` mechanism; the release's UKI stays as it is.
+It requires `verity = "hash"`, because the installer finds the release's root and verity partitions by the UUIDs that systemd-repart derives from `roothash=`, and `MkosiImageInfo.self_installing` reports it, so that `installer_medium` rejects an image without the installer during analysis.
+The payloads are `/usr/libexec/rules-mkosi-install`, `rules-mkosi-install.service`, `rules-mkosi-install.target` and a drop-in that skips `systemd-firstboot.service` in install mode: an image without first-boot settings otherwise waits for a key press on the console before the installer starts.
 `installer_addon` builds the addon that starts it, with ukify and the x86-64 addon stub of the pinned Debian tools:
 
 | `erase_target` | Extra command line |
@@ -62,8 +64,25 @@ mkosi combines the base `.cmdline` with each profile's `Cmdline=`, so every prof
 The common arguments are `systemd.volatile=overlay`, `rd.systemd.mask=systemd-repart.service`, `systemd.mask=systemd-repart.service`, `systemd.mask=systemd-bless-boot.service` and `systemd.unit=rules-mkosi-install.target`.
 They keep the medium unchanged: the root stays read-only under a tmpfs overlay, systemd-repart creates no state partition on the medium, and the medium's boot entry is not blessed.
 
-The installer itself is a POSIX shell script that uses only tools that a self-installing image must contain: `systemd-repart`, `udevadm`, `lsblk`, `wipefs` and coreutils.
+The installer itself is a POSIX shell script that uses only tools that a self-installing image must contain: `systemd-repart`, `udevadm`, `lsblk`, `wipefs`, `mount` and coreutils, so a Debian image needs the `systemd-repart` and `udev` packages besides the essential ones.
 Analysis cannot see the image's packages, so the boot test of every self-installing image checks them, and the script fails with `INSTALLER_TOOL_MISSING` before it touches a disk.
+
+`rules-mkosi-install.service` runs only with `rules_mkosi.install=` on the kernel command line.
+The installer prints its progress on every console in `/sys/class/tty/console/active`, so on the serial console and on the screen, and powers the device off when it has installed the release.
+When it cannot, it prints one `rules_mkosi: install failed: <CODE>: <reason>` line and powers off as well, rather than halting: an unattended device then ends every installation switched off, and a boot test can wait for the power-off in both cases.
+
+| Code | Reason |
+| --- | --- |
+| `INSTALLER_TOOL_MISSING` | The image lacks a tool that the installer needs. |
+| `INSTALLER_CONFIG_INVALID` | The command line has no `rules_mkosi.install=require` or `force`, or no SHA-256 `roothash=`, or the medium's ESP has no valid `rules-mkosi/installer.conf`, for example a hand-edited `TargetDevpath=` with whitespace or a wildcard bus. |
+| `INSTALLER_SOURCE_AMBIGUOUS` | No disk or several disks hold both the boot partition and a pristine ESP. |
+| `INSTALLER_SOURCE_INVALID` | The source disk lacks the partitions of `roothash=`, or has a partition that is not part of the release or whose label the installer cannot write. |
+| `INSTALLER_TARGET_AMBIGUOUS` | The selector matches no candidate disk or several. |
+| `INSTALLER_TARGET_BUSY` | The target or one of its partitions is mounted, used as swap or held by another device. |
+| `INSTALLER_TARGET_NOT_EMPTY` | The target is not empty and the addon does not erase it. |
+| `INSTALLER_TARGET_CHANGED` | The disk at the target's `DEVPATH` has another disk sequence number or serial number than when the installer selected it. |
+| `INSTALLER_WRITE_FAILED` | systemd-repart failed; its last lines follow. |
+| `INSTALLER_VERIFY_FAILED` | A copied partition is missing on the target or differs from its source. |
 
 Consumer units that must not run while installing, for example a first-boot TPM enrollment or a unit that formats a data disk, add `ConditionKernelCommandLine=!rules_mkosi.install`.
 The documentation lists this contract next to the addon.
@@ -113,48 +132,65 @@ The medium does not change the bytes that reach the target, which are the image'
 1. The source disk is the one disk that holds both a partition with the UUID in the `LoaderDevicePartUUID` EFI variable and a `rules-mkosi-pristine-esp` partition.
    A device that already runs the release has its ESP UUID on its own disk too, so the UUID alone is ambiguous; if no disk or several disks qualify, the installer stops with `INSTALLER_SOURCE_AMBIGUOUS`.
    The root and verity sources are the partitions on that disk with the UUIDs from `roothash=`, never a lookup through `/dev/disk/by-partuuid`.
-2. Candidates are whole disks (`DEVTYPE=disk`) other than the source disk that are writable and at least as large as the release's partitions.
+2. Candidates are whole disks (`DEVTYPE=disk`) other than the source disk that are writable, at least as large as the release's partitions, and have the source disk's logical block size: the ESP is a FAT file system for that sector size, which firmware does not mount from a disk with other sectors, although its copy verifies.
+   The installer lists a disk that it excludes for its sector size with the reason.
 3. A disk is empty when neither it nor any of its partitions carries a partition table or a file system, LUKS, RAID, LVM or swap signature (`wipefs --no-act`), and nothing on it is mounted or held by another device.
    `systemd-repart --empty=require` alone only checks for a partition table and would overwrite a file system written directly onto the disk.
 4. With `target_devpaths`, the target is the candidate whose `DEVPATH` matches a pattern.
    Without them, it is the only empty candidate.
+   `rules-mkosi/installer.conf` is on a FAT ESP that an operator may edit, so the installer checks every `TargetDevpath=` line like `installer_medium` checks `target_devpaths`, one glob per line, starting with `/devices/` and a bus without wildcards, and of letters, digits and `/:._-+!,@~=*?[]^` only, and stops with `INSTALLER_CONFIG_INVALID` otherwise.
+   An edit such as `TargetDevpath=/devices/pci0000:00/0000:00:06.0/ *` therefore cannot become a `*` that matches every disk.
+   `rules-mkosi-install --check-selector <file>` checks a selector the same way without touching a disk.
 5. If that gives exactly one disk, the installation continues unattended: onto an empty disk with `rules_mkosi.install=require`, onto any disk with `rules_mkosi.install=force`, and with `rules_mkosi.install=require` it stops with `INSTALLER_TARGET_NOT_EMPTY` before writing to a disk that is not empty.
    If it gives none or several, the installer lists every candidate with its size, model, serial number, `DEVPATH` and whether it is empty on the console and on the serial console, and the operator types the kernel name of the target.
    Choosing a disk that is not empty with `rules_mkosi.install=require` also needs `erase <name>` typed, which switches this installation to `--empty=force`.
+   Until the prompt exists ([#271](https://github.com/maxbirkner/rules_mkosi/issues/271)), the installer stops with `INSTALLER_TARGET_AMBIGUOUS` after listing the candidates.
+   With either mode, it stops with `INSTALLER_TARGET_BUSY` before writing to a disk that is mounted or in use.
 
 The prompt is the only interactive step; a medium whose selector matches exactly one disk never waits for input.
 
 ## Copying the release
 
-The installer writes one definition per partition to `/run/rules-mkosi-install/repart.d` and runs `systemd-repart --dry-run=no --empty=require|force --definitions=/run/rules-mkosi-install/repart.d <target>`:
+The installer writes one definition per partition to `/run/rules-mkosi-install/repart.d` and runs `systemd-repart --dry-run=no --empty=require|force --definitions=/run/rules-mkosi-install/repart.d <target>`.
+It names the target as `/dev/disk/by-diskseq/<DISKSEQ>` with the disk sequence number from its selection, also when it reads the copies back, and checks right before writing and before verifying that this is still the disk at the selected `DEVPATH` with the selected serial number, so that a disk swapped in the meantime is never written:
 
 | Source on the medium | Target partition |
 | --- | --- |
 | `rules-mkosi-pristine-esp` | The ESP, with the type, UUID, label and size of the medium's ESP |
 | The root and verity partitions whose UUIDs the UKI's `roothash=` names | The same type, UUID, label, size and flags, copied with `CopyBlocks=` |
-| Every root and verity partition labelled `_empty` | An empty partition with the same type, label, size and flags |
+| Every root and verity partition labelled `_empty` | An empty partition with the same type, UUID, label, size and flags |
 
-Each definition sets `UUID=`, `Label=` and equal `SizeMinBytes=` and `SizeMaxBytes=`, and the GPT attributes both as explicit `ReadOnly=`, `NoAuto=` and `GrowFileSystem=` values and as `Flags=` for the remaining bits.
+Each definition sets `UUID=`, `Label=` and equal `SizeMinBytes=` and `SizeMaxBytes=`, and the GPT attributes both as explicit `ReadOnly=`, `NoAuto=` and `GrowFileSystem=` values and as `Flags=` with all 64 bits, which agree.
+The `_empty` slots keep their UUIDs too, so that the whole partition table matches the image's.
+The installer reads the partitions' fields from udev (`ID_PART_ENTRY_*`) and their sizes from sysfs, and stops with `INSTALLER_SOURCE_INVALID` for any other partition on the source disk than the ESP, the pristine ESP, the partitions of `roothash=` and `_empty` slots.
 Without the explicit values, systemd-repart applies its own defaults for the partition type, for example `GrowFileSystem=` on a root, on top of `Flags=`.
-The target's partition table then matches the image's apart from the disk size and the backup GPT, which systemd-repart places at the end of the target.
+The target's partition table then matches the image's apart from the disk size and the backup GPT, which systemd-repart places at the end of the target; the install tests found the same partition numbers and offsets too.
 The UUIDs must match because the UKI finds its root and verity partitions by the UUIDs that systemd-repart derived from the root hash.
 The space after the last partition stays free for the release's own first-boot partitions, such as `var` from `/usr/lib/repart.d`.
 
-After writing, the installer compares the SHA-256 digest of every copied partition with its source, prints `rules_mkosi: installed <image_id>_<image_version> on <DEVPATH>` and powers off.
+After writing, the installer compares the SHA-256 digest of every copied partition, read with direct I/O past the page cache, with its source, prints `rules_mkosi: installed <image_id>_<image_version> on <DEVPATH>`, with `IMAGE_ID` and `IMAGE_VERSION` from the release's `os-release` or else the root's label, and powers off.
 It does not reboot: the medium and the target now carry the same partition UUIDs, so the medium must be removed before the target's first boot, which the final message asks for.
 
 ## Boot tests
 
-A new `qemu_ovmf_install_test` covers the flow in QEMU, so that no physical device is needed to develop it.
-The existing boot tests boot a read-only snapshot of one disk and only read the serial console, so the install test keeps writable copies of the target disks and of the UEFI variables across its phases and connects the serial console in both directions:
+A public `qemu_ovmf_install_test` covers the flow in QEMU, so that no physical device is needed to develop it.
+The existing boot tests boot a read-only snapshot of one disk and only read the serial console, so the install test keeps writable copies of the target disks, of the medium and of the UEFI variables across its phases:
 
-1. It boots the medium as a USB drive (`usb-storage`) with blank target disks, each at a declared PCI address, and waits for the installed message and a clean power-off.
-2. Before booting again, it compares the partition table of the expected target with the image's and the target's ESP with the image's ESP manifest, and checks that no other disk was written.
-   After the target's first boot, first-boot partitions such as `var` legitimately change the partition table.
-3. It boots the expected target disk alone with the same UEFI variables and waits for the release's `readiness_marker`.
+1. It boots a writable copy of the medium as a USB drive (`usb-storage`) with target disks, each behind a PCI Express root port in a declared slot, and waits for `rules_mkosi: installed <release> on <DEVPATH>` with the `DEVPATH` below the root port of `expected_target`, and a clean power-off, within `install_timeout_seconds`.
+   A target disk is blank, has a protective MBR and a GPT without partitions (`content = "gpt"`), or a LUKS2 header and no partition table (`content = "luks2"`), like a data disk that `systemd-repart --empty=require` alone would overwrite; the installer must treat both as not empty.
+   `sector_size = 4096` gives a disk 4096-byte sectors.
+2. Before booting again, it compares the partition table of the expected target with the release image's, entry by entry with type, UUID, label, offset, size and attributes, and the bytes of every partition not labelled `_empty`, which include the ESP as built, with the image's.
+   Every other blank disk must still hold only zeros and every other disk its bytes from before the boot, and the medium must have its partition table and every partition except its ESP unchanged, which shows that the volatile root and the masked systemd-repart kept every write off the medium.
+   It reads the GPTs with `partition_metadata.read_table`, which validates the headers, CRCs and ranges and reports the actual error, but does not require mkosi's 1 MiB alignment.
+   After the target's first boot, first-boot partitions such as `var` legitimately change the partition table, so the comparison happens before it.
+3. It boots the expected target disk alone with the same UEFI variables, attached through virtio-blk behind the same root port because OVMF does not reliably boot from QEMU's NVMe disks ([#294](https://github.com/maxbirkner/rules_mkosi/issues/294)), and waits for the release's `readiness_marker`.
 
-`expect_prompt = True` sends the kernel name of a target to the serial console when the prompt appears, so the interactive path has a test too.
-`secure_boot = True` runs both phases with the Secure Boot-capable OVMF in setup mode, so that the keys that the medium enrolls are the ones that the target boots with.
+With `expected_failure`, such as `INSTALLER_TARGET_NOT_EMPTY`, the test instead waits for the installer's `rules_mkosi: install failed: <code>:` line and a power-off, requires every target disk and the medium apart from its ESP to be unchanged, and boots nothing else.
+The medium's boot has its own deadline, so the deadlines of both boots are added up rather than one deadline counted twice.
+The root module tests a medium that selects one of two NVMe disks, a medium that refuses a disk with a LUKS2 volume, an erasing medium that overwrites a disk with a GPT, a selector that matches no disk, a selected disk with 4096-byte sectors, and an image without systemd-repart, and `installer_selector_test` the parsing of hand-edited selectors; `e2e/smoke` installs its example release (`//example:example_os_install_test`).
+
+`expect_prompt = True` will send the kernel name of a target to the serial console when the prompt appears, so the interactive path has a test too ([#271](https://github.com/maxbirkner/rules_mkosi/issues/271)).
+`secure_boot = True` will run both phases with the Secure Boot-capable OVMF in setup mode, so that the keys that the medium enrolls are the ones that the target boots with; it waits for the enrollment hang of [#292](https://github.com/maxbirkner/rules_mkosi/issues/292).
 
 Physical hardware is qualified with the existing `uefi-removable-usb` class of the [hardware qualification](../hardware-qualification.md) procedure.
 
@@ -165,13 +201,13 @@ The building blocks are private: `qemu_ovmf_phases_test` in `mkosi/private/qemu_
 
 - Each phase is its own QEMU process with its own readiness marker, and its logs are in a directory of its name in the test's undeclared outputs.
   The UEFI variable store and the target disks are copied or created once, in the test's scratch directory, and every phase uses them.
-- A phase attaches the image or not, and any subset of the target disks.
-  `image_interface = "usb"` attaches a writable snapshot of the image as a removable `usb-storage` drive on a `qemu-xhci` controller, which QEMU places in the first free slot of `pcie.0`.
+- A phase attaches the image or not, and any subset of the target disks, optionally through another controller than their own (`disk_interfaces`), and may have its own `boot_timeout_seconds`.
+  `image_interface = "usb"` attaches a writable snapshot of the image, or for the install test a writable copy, as a removable `usb-storage` drive on a `qemu-xhci` controller, which QEMU places in the first free slot of `pcie.0`.
 - A target disk is a sparse file of the declared size behind a virtio-blk or NVMe controller, whose serial number is the disk's name, behind its own `pcie-root-port` in the declared slot of `pcie.0`.
   QEMU turns writes of zeros into holes, so the files only grow by what the guest writes.
   On a busy host, QEMU's default `qemu64` CPU and OVMF `edk2-stable202605` sometimes find no boot option on a bootable NVMe disk or hang before the boot manager, while virtio-blk disks boot reliably, so a phase that boots from a target disk uses virtio-blk.
   The root ports come before every device that QEMU places itself, so they always get their slots.
-- After a phase, a host-side check reads each target disk: `expect_partition_labels` reads the GPT with `partition_metadata.read_partitions`, and `expect_blank` requires a disk to hold only zeros.
+- After a phase, a host-side check reads each target disk: `expect_partition_labels` reads the GPT with `partition_metadata.read_table`, `expect_blank` requires a disk to hold only zeros, `expect_unchanged` its bytes from before the phase, and the install test's `expect_installed` and `expect_image_unchanged` compare a disk with the release image and the medium with the original.
   A failed check ends the test with `TARGET_DISK_FAILURE` before the next phase.
 - `serial_input` types a text into the serial console once a marker appears before readiness, through a FIFO that QEMU's serial character device reads (`input-path=`).
 
@@ -206,10 +242,12 @@ The UKI of a Debian 13 release with mkosi's default initrd is about 140 MB, too 
 
 ## Risks to verify during implementation
 
-- `systemd.volatile=overlay` on a dm-verity root in the Debian 13 initrd, and that masking `systemd-repart.service` in the initrd and the root is enough to keep every write off the medium.
+- ~~`systemd.volatile=overlay` on a dm-verity root in the Debian 13 initrd, and that masking `systemd-repart.service` in the initrd and the root is enough to keep every write off the medium.~~
+  Resolved: the install tests boot the medium's dm-verity root with a tmpfs overlay, and the medium's partition table and every partition except its ESP stay unchanged.
 - ~~systemd-boot 257's entry IDs for UKI profiles (`<file name>@<profile ID>`) and the `default` pattern across repeated boots of the medium.~~
   Resolved: Debian 13's systemd-boot cannot select a profile of a boot-counted UKI, so install mode is an addon instead of a profile, as the rejected alternatives describe; `installer_medium_boot_test` checks that the medium's kernel command line ends with the addon's.
-- systemd-repart 257 reproduces the type, UUID, label, size and every GPT attribute bit of each copied partition from the generated definitions.
+- ~~systemd-repart 257 reproduces the type, UUID, label, size and every GPT attribute bit of each copied partition from the generated definitions.~~
+  Resolved: the install tests compare every entry of the target's partition table with the image's.
 - A target booted while the medium is still attached finds two partitions with each UUID; record which one the initrd picks, and fail the boot test if it can be the medium's.
 - Firmware that keeps a stale boot entry of a previous operating system on the target falls back to the removable-media path.
 - Secure Boot auto-enrollment already happens when a device in setup mode boots the medium, with the same keys that the target would enroll; confirm that the target then boots without enrolling again.

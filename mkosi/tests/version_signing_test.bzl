@@ -128,6 +128,8 @@ def _subjects():
             mode = "release",
             release_seed = "00000000-0000-4000-8000-000000000007",
             release_source_date_epoch = 0,
+            # installer_medium_test_suite makes media of these images.
+            self_installing = True,
             unified_kernel_image = "unsigned",
             verity = "hash",
             version_auto_enroll_keys = keys,

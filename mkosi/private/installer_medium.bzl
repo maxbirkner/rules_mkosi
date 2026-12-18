@@ -33,12 +33,12 @@ mkosi-partition-metadata-v1: the release image's partitions followed by the pris
 _DEVPATH_PREFIX = "/devices/"
 
 # Besides letters and digits, the characters of kernel device names, '/' and glob syntax; no whitespace, which would end
-# a line of the selector.
+# a line of the selector. The installer script accepts the same characters in a selector edited on a medium's ESP.
 _DEVPATH_SYMBOLS = "/:._-+!,@~=*?[]^"
 _DEVPATH_CHARACTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" + _DEVPATH_SYMBOLS
 
 def _validate_target_devpaths(patterns):
-    """Fails unless every pattern is a DEVPATH glob without whitespace, listed once."""
+    """Fails unless every pattern is a DEVPATH glob below a literal bus without whitespace, listed once."""
     seen = {}
     for pattern in patterns:
         if not pattern.startswith(_DEVPATH_PREFIX):
@@ -47,6 +47,12 @@ def _validate_target_devpaths(patterns):
             fail("target_devpaths pattern %r may contain only letters, digits and the characters %s" % (
                 pattern,
                 _DEVPATH_SYMBOLS,
+            ))
+        bus = pattern[len(_DEVPATH_PREFIX):].split("/")[0]
+        if not bus or [character for character in ["*", "?", "["] if character in bus]:
+            fail("target_devpaths pattern %r must name a bus below %s without wildcards, such as pci0000:00" % (
+                pattern,
+                _DEVPATH_PREFIX,
             ))
         if pattern in seen:
             fail("target_devpaths lists %r more than once" % pattern)
@@ -62,6 +68,8 @@ def _check_release(ctx, image):
     ):
         fail("image must be a UEFI release image with unified_kernel_image = \"unsigned\" and verity = \"hash\", or " +
              "a secure_boot_signed_image of one")
+    if not getattr(image, "self_installing", False):
+        fail("image must be built with self_installing = True, which adds the installer that the medium starts")
 
     # secure_boot_signed_image already checked its signing material against the image's declarations; the unsigned
     # image may ship only if it declares none.
@@ -191,8 +199,8 @@ An installer_addon with erase_target makes a medium that may erase the target di
         "image": attr.label(
             mandatory = True,
             providers = [MkosiImageInfo],
-            doc = """The release to install: an amd64 UEFI release mkosi_image with unified_kernel_image = "unsigned"
-and verity = "hash", or a secure_boot_signed_image of one.
+            doc = """The release to install: an amd64 UEFI release mkosi_image with unified_kernel_image = "unsigned",
+verity = "hash" and self_installing = True, or a secure_boot_signed_image of one.
 
 An image that derives its version with image_version_from_inputs and declares signing material must be passed as the
 secure_boot_signed_image that signs it as declared, and an unsigned image must not declare any, as for
@@ -202,9 +210,11 @@ sysupdate_payload; see docs/sysupdate-ab.md#versions-derived-from-the-inputs."""
             doc = """Glob patterns over udev's DEVPATH of the disk to install onto, such as
 `/devices/pci0000:00/0000:00:06.0/*` for the disk behind one PCI root port.
 
-Each pattern starts with `/devices/` and contains only letters, digits and the characters `/:._-+!,@~=*?[]^`. The
-medium's ESP holds them in `rules-mkosi/installer.conf`, so one release serves hardware with different disk layouts
-without a rebuild. Empty, the default, selects the only empty disk.""",
+Each pattern starts with `/devices/` followed by a bus without wildcards, such as `pci0000:00`, and contains only
+letters, digits and the characters `/:._-+!,@~=*?[]^`, so that no pattern matches every disk. The medium's ESP holds
+them in `rules-mkosi/installer.conf`, one `TargetDevpath=` line each, so one release serves hardware with different
+disk layouts without a rebuild; the installer stops with INSTALLER_CONFIG_INVALID before it selects a disk if a line
+there, edited by hand, breaks these rules. Empty, the default, selects the only empty disk.""",
         ),
         "_addon_tools": attr.label_list(
             default = [

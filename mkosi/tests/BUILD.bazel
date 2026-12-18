@@ -9,6 +9,7 @@ load(
     "mkosi_reproducibility_manifest",
     "mkosi_source_tree",
     "qemu_ovmf_boot_test",
+    "qemu_ovmf_install_test",
     "qemu_ovmf_smoke_test",
     "qemu_seabios_boot_test",
     "sysupdate_payload",
@@ -52,6 +53,7 @@ load(
 )
 load(":runfiles_sh_test.bzl", "runfiles_sh_test")
 load(":secure_boot_test.bzl", "secure_boot_test_suite")
+load(":self_installing_test.bzl", "self_installing_test_suite")
 load(":sysupdate_http_test.bzl", "sysupdate_http_test_suite")
 load(":sysupdate_test.bzl", "sysupdate_test_suite")
 load(":uki_profiles_test.bzl", "uki_profiles_test_suite")
@@ -351,6 +353,7 @@ behavior_targets(
         ":bios_boot_test",
         ":boot_config_test",
         ":boot_lifecycle_test",
+        ":boot_phases_analysis_tests",
         ":seabios_boot_config_test",
         ":config_tree_analysis_tests",
         ":config_tree_artifact_test",
@@ -401,6 +404,7 @@ behavior_targets(
         ":installer_medium_artifact_test",
         ":installer_medium_boot_test",
         ":installer_medium_unit_test",
+        ":installer_selector_test",
         ":immutable_release_provider_test",
         ":mkosi_base_analysis_tests",
         ":mkosi_contract_test",
@@ -426,6 +430,13 @@ behavior_targets(
         ":secure_boot_boundary_test",
         ":secure_boot_image_test",
         ":secure_boot_signer_test",
+        ":self_installing_analysis_tests",
+        ":self_installing_erase_test",
+        ":self_installing_install_test",
+        ":self_installing_not_empty_test",
+        ":self_installing_sector_size_test",
+        ":self_installing_tool_missing_test",
+        ":self_installing_unmatched_test",
         ":snapshot_declaration_test",
         ":sysupdate_analysis_tests",
         ":sysupdate_http_analysis_tests",
@@ -769,6 +780,109 @@ uki_profiles_test_suite(name = "uki_profiles_analysis_tests")
 
 installer_medium_test_suite(name = "installer_medium_analysis_tests")
 
+self_installing_test_suite(name = "self_installing_analysis_tests")
+
+runfiles_sh_test(
+    name = "installer_selector_test",
+    src = "installer_selector_test.sh",
+    args = [
+        "$(rlocationpath //mkosi/private:installer/rules-mkosi-install)",
+        "$(rlocationpath //mkosi/private:installer_medium.bzl)",
+    ],
+    data = [
+        "//mkosi/private:installer/rules-mkosi-install",
+        "//mkosi/private:installer_medium.bzl",
+    ],
+)
+
+# Two NVMe disks of the same size behind the root ports in slots 6 and 7, as on a device with two identical NVMe disks,
+# one of them in a hot-swap bay; self_installing_medium selects the one in slot 6.
+_INSTALL_TARGET_DISKS = [
+    {
+        "interface": "nvme",
+        "name": "target",
+        "pci_slot": 6,
+        "size_mib": 1536,
+    },
+    {
+        "interface": "nvme",
+        "name": "spare",
+        "pci_slot": 7,
+        "size_mib": 1536,
+    },
+]
+
+# The target disk in slot 6 with an empty GPT, which is not empty to the installer.
+_INSTALL_NOT_EMPTY_TARGET_DISKS = [_INSTALL_TARGET_DISKS[0] | {"content": "gpt"}] + _INSTALL_TARGET_DISKS[1:]
+
+# The target disk in slot 6 with a LUKS2 header and no partition table, like a data disk that systemd-repart's
+# --empty=require would accept.
+_INSTALL_LUKS2_TARGET_DISKS = [_INSTALL_TARGET_DISKS[0] | {"content": "luks2"}] + _INSTALL_TARGET_DISKS[1:]
+
+# OVMF cannot load the UKI with mkosi's default initrd into 512 MiB.
+_INSTALL_MACHINE_ARGS = [
+    "-machine",
+    "q35",
+    "-m",
+    "2048M",
+]
+
+# Installs the release onto the blank disk that the medium selects and boots it alone; the other disk stays blank.
+qemu_ovmf_install_test(
+    name = "self_installing_install_test",
+    expected_target = "target",
+    machine_args = _INSTALL_MACHINE_ARGS,
+    medium = ":self_installing_medium",
+    target_disks = _INSTALL_TARGET_DISKS,
+)
+
+# A medium without erase_target refuses the selected disk that holds a LUKS2 volume, which wipefs finds although the
+# disk has no partition table, and leaves it unchanged.
+qemu_ovmf_install_test(
+    name = "self_installing_not_empty_test",
+    expected_failure = "INSTALLER_TARGET_NOT_EMPTY",
+    machine_args = _INSTALL_MACHINE_ARGS,
+    medium = ":self_installing_medium",
+    target_disks = _INSTALL_LUKS2_TARGET_DISKS,
+)
+
+# The disk in slot 6 has 4096-byte sectors, unlike the medium, whose ESP its firmware would not mount, so no candidate
+# disk matches the selector.
+qemu_ovmf_install_test(
+    name = "self_installing_sector_size_test",
+    expected_failure = "INSTALLER_TARGET_AMBIGUOUS",
+    machine_args = _INSTALL_MACHINE_ARGS,
+    medium = ":self_installing_medium",
+    target_disks = [_INSTALL_TARGET_DISKS[0] | {"sector_size": 4096}] + _INSTALL_TARGET_DISKS[1:],
+)
+
+# A medium with erase_target overwrites the selected disk that is not empty.
+qemu_ovmf_install_test(
+    name = "self_installing_erase_test",
+    expected_target = "target",
+    machine_args = _INSTALL_MACHINE_ARGS,
+    medium = ":self_installing_erase_medium",
+    target_disks = _INSTALL_NOT_EMPTY_TARGET_DISKS,
+)
+
+# The UKI profiles release lacks systemd-repart and udev, so the installer stops before it looks at a disk.
+qemu_ovmf_install_test(
+    name = "self_installing_tool_missing_test",
+    expected_failure = "INSTALLER_TOOL_MISSING",
+    machine_args = _INSTALL_MACHINE_ARGS,
+    medium = ":installer_medium",
+    target_disks = _INSTALL_NOT_EMPTY_TARGET_DISKS,
+)
+
+# A selector that matches no disk stops the installer before it writes to one.
+qemu_ovmf_install_test(
+    name = "self_installing_unmatched_test",
+    expected_failure = "INSTALLER_TARGET_AMBIGUOUS",
+    machine_args = _INSTALL_MACHINE_ARGS,
+    medium = ":self_installing_unmatched_medium",
+    target_disks = _INSTALL_TARGET_DISKS,
+)
+
 py_test(
     name = "installer_medium_unit_test",
     srcs = [
@@ -850,7 +964,8 @@ py_test(
 )
 
 # Boots the unsigned medium: systemd-stub appends the command line of the medium's install addon to that of the UKI,
-# which the kernel prints. The installer itself is not part of the release, so the test stops there.
+# which the kernel prints. The install tests of the self-installing release cover the installer, so this test stops
+# there.
 qemu_ovmf_boot_test(
     name = "installer_medium_boot_test",
     image = ":installer_medium",
