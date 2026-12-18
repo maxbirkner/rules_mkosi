@@ -80,6 +80,7 @@ When it cannot, it prints one `rules_mkosi: install failed: <CODE>: <reason>` li
 | `INSTALLER_SOURCE_INVALID` | The source disk lacks the partitions of `roothash=`, or has a partition that is not part of the release or whose label the installer cannot write. |
 | `INSTALLER_TARGET_AMBIGUOUS` | No disk can hold the release, so there is no candidate to ask for. |
 | `INSTALLER_ABORTED` | The operator typed `abort` at the prompt, or did not confirm erasing a disk that is not empty. |
+| `INSTALLER_PROMPT_UNAVAILABLE` | The installer must ask for the target, but no console is active or none of the active consoles can be opened. |
 | `INSTALLER_PROMPT_TIMEOUT` | Nobody answered the prompt within 10 minutes. |
 | `INSTALLER_TARGET_BUSY` | The target or one of its partitions is mounted, used as swap or held by another device. |
 | `INSTALLER_TARGET_NOT_EMPTY` | The target is not empty and the addon does not erase it. |
@@ -146,7 +147,7 @@ The medium does not change the bytes that reach the target, which are the image'
    `rules-mkosi-install --check-selector <file>` checks a selector the same way without touching a disk.
 5. If that gives exactly one disk, the installation continues unattended: onto an empty disk with `rules_mkosi.install=require`, onto any disk with `rules_mkosi.install=force`, and with `rules_mkosi.install=require` it stops with `INSTALLER_TARGET_NOT_EMPTY` before writing to a disk that is not empty.
    If it gives none or several, the installer lists every candidate with its kernel name, size, model, serial number, whether it is empty and `DEVPATH`, and every excluded disk with the reason, on every active console, and the operator types the kernel name of the target, as [the prompt](#the-prompt) describes.
-   Choosing a disk that is not empty with `rules_mkosi.install=require` also needs `erase <name>` typed, which switches this installation to `--empty=force`.
+   Choosing a disk that is not empty also needs `erase <name>` typed, with either mode, which switches this installation to `--empty=force`.
    Without any candidate, it stops with `INSTALLER_TARGET_AMBIGUOUS` after the list.
    With either mode, it stops with `INSTALLER_TARGET_BUSY` before writing to a disk that is mounted or in use.
 
@@ -169,6 +170,8 @@ rules_mkosi: installing onto /dev/nvme0n1 at /devices/pci0000:00/0000:00:06.0/00
 
 - The installer reads the answer from every console in `/sys/class/tty/console/active` at once: it starts one reader per console that opens the console's tty and reads one line, prints the prompt once every reader has opened its tty, because a tty discards input while nobody has it open, takes the first line that any console delivers and stops the other readers.
   So the operator can answer on the serial console and on the screen and keyboard of the device alike, with the tty's own echo and line editing.
+  An end of file, such as Ctrl+D, also after a partial line, counts as an empty line, which the installer rejects; it asks again at most once a second, so that a console that hung up and only returns ends of file cannot flood the others.
+  If no console is active, or no reader can open its console within 5 seconds, nobody can answer, and the installer stops at once with `INSTALLER_PROMPT_UNAVAILABLE` instead of waiting for the deadline.
   A screen and keyboard are a console only when the kernel command line has `console=tty0`, or no `console=` at all; with only `console=ttyS0`, the installer neither prints on the screen nor reads the keyboard.
   Ctrl+C typed on the serial console in QEMU only reaches the prompt as an empty line, because no console is the installer's controlling terminal; the installer also ignores `SIGINT`, `SIGQUIT` and `SIGTSTP`, so that no key can interrupt it or systemd-repart while it writes even if a console became one, and `abort` stops it at the prompt.
 - `StandardInput=tty` with `TTYPath=/dev/console` would read only from the last `console=` device, which is the serial console when the command line names both; reading the consoles one after another would block on the first one.
@@ -177,8 +180,8 @@ rules_mkosi: installing onto /dev/nvme0n1 at /devices/pci0000:00/0000:00:06.0/00
   The installer accepts only the exact kernel name of a listed candidate, never an excluded disk, the medium or a partition; it says why it rejects any other name, including an empty line, and asks again.
   `abort` stops with `INSTALLER_ABORTED`.
 - An empty candidate installs right after its name.
-  A candidate that is not empty with `rules_mkosi.install=require` needs a second line that is exactly `erase <name>`; anything else stops with `INSTALLER_ABORTED`, and the disk stays as it was.
-  With `rules_mkosi.install=force`, the name alone suffices, as the unattended path erases the selected disk too.
+  A candidate that is not empty needs a second line that is exactly `erase <name>`, also with `rules_mkosi.install=force`; anything else stops with `INSTALLER_ABORTED`, and the disk stays as it was.
+  An erasing medium overwrites the disk that its selector identifies without asking, but the prompt only appears when the selector failed, for example on a device with two identical NVMe disks, where one mistyped digit would otherwise erase the data disk.
 - The questions share one deadline of 10 minutes from the first one, so that an unattended device whose selector does not match, or a noisy serial line that repeatedly sends invalid names, never keeps it waiting forever; the installer then stops with `INSTALLER_PROMPT_TIMEOUT` and powers off.
   The deadline is fixed: an operator at the device answers within minutes, and a longer one would only keep an unattended device on longer.
 - The installer records each candidate's disk sequence number, `DEVPATH` and serial number when it lists them, so the check before writing stops with `INSTALLER_TARGET_CHANGED` if the operator swapped the disk while the prompt waited.
@@ -225,8 +228,8 @@ The medium's boot has its own deadline, so the deadlines of both boots are added
 The guest's kernel names of several NVMe or virtio disks follow their probe order, so `{<disk name>}` in an answer stands for the kernel name of that target disk, which the test reads from the last `DEVPATH` below the disk's root port that the installer listed; `erase {target}` confirms erasing the disk named `target`.
 
 The root module tests a medium that selects one of two NVMe disks, a medium that refuses a disk with a LUKS2 volume, an erasing medium that overwrites a disk with a GPT, a disk with 4096-byte sectors as the only disk, and an image without systemd-repart.
-At the prompt, it installs onto the second of two empty disks without a selector, overwrites a disk with a GPT only after `erase <name>` and keeps a disk with a LUKS2 volume without it, and rejects an excluded disk with 4096-byte sectors, a partition of the medium and the medium before `abort`.
-`installer_selector_test` tests the parsing of hand-edited selectors; `e2e/smoke` installs its example release (`//example:example_os_install_test`) and aborts at the prompt of the same medium when no disk matches its selector (`//example:example_os_prompt_test`).
+At the prompt, it installs onto the second of two empty disks without a selector after asking again for an end of file, overwrites a disk with a GPT with an erasing medium only after `erase <name>`, keeps a disk with a LUKS2 volume without it with either medium, and rejects an excluded disk with 4096-byte sectors, a partition of the medium and the medium before `abort`.
+`installer_selector_test` tests the parsing of hand-edited selectors and `installer_prompt_test` the prompt's consoles and confirmations on the host; `e2e/smoke` installs its example release (`//example:example_os_install_test`) and aborts at the prompt of the same medium when no disk matches its selector (`//example:example_os_prompt_test`).
 `secure_boot = True` will run both phases with the Secure Boot-capable OVMF in setup mode, so that the keys that the medium enrolls are the ones that the target boots with; it waits for the enrollment hang of [#292](https://github.com/maxbirkner/rules_mkosi/issues/292).
 
 Physical hardware is qualified with the existing `uefi-removable-usb` class of the [hardware qualification](../hardware-qualification.md) procedure.

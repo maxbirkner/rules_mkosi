@@ -404,6 +404,7 @@ behavior_targets(
         ":installer_medium_artifact_test",
         ":installer_medium_boot_test",
         ":installer_medium_unit_test",
+        ":installer_prompt_test",
         ":installer_selector_test",
         ":immutable_release_provider_test",
         ":mkosi_base_analysis_tests",
@@ -436,6 +437,7 @@ behavior_targets(
         ":self_installing_no_candidate_test",
         ":self_installing_not_empty_test",
         ":self_installing_prompt_erase_test",
+        ":self_installing_prompt_erase_unconfirmed_test",
         ":self_installing_prompt_test",
         ":self_installing_prompt_unconfirmed_test",
         ":self_installing_sector_size_test",
@@ -798,6 +800,13 @@ runfiles_sh_test(
     ],
 )
 
+runfiles_sh_test(
+    name = "installer_prompt_test",
+    src = "installer_prompt_test.sh",
+    args = ["$(rlocationpath //mkosi/private:installer/rules-mkosi-install)"],
+    data = ["//mkosi/private:installer/rules-mkosi-install"],
+)
+
 # Two NVMe disks of the same size behind the root ports in slots 6 and 7, as on a device with two identical NVMe disks,
 # one of them in a hot-swap bay; self_installing_medium selects the one in slot 6.
 _INSTALL_TARGET_DISKS = [
@@ -893,18 +902,21 @@ qemu_ovmf_install_test(
     target_disks = _INSTALL_NOT_EMPTY_TARGET_DISKS,
 )
 
-# Without a selector, both blank disks are empty candidates, so the installer asks for the target and installs onto the
-# disk in slot 7 that the operator names; the disk in slot 6 stays blank.
+# Without a selector, both blank disks are empty candidates, so the installer asks for the target, asks again after an
+# end of file (Ctrl+D), and installs onto the disk in slot 7 that the operator names; the disk in slot 6 stays blank.
 qemu_ovmf_install_test(
     name = "self_installing_prompt_test",
-    expect_prompt = ["{spare}"],
+    expect_prompt = [
+        "\004",
+        "{spare}",
+    ],
     expected_target = "spare",
     machine_args = _INSTALL_MACHINE_ARGS,
     medium = ":self_installing_unselected_medium",
     target_disks = _INSTALL_TARGET_DISKS,
 )
 
-# A selector that matches no disk makes the installer ask. The named disk has an empty GPT, so a medium without
+# A selector that matches no disk makes the installer ask. The named disk has an empty GPT, so even a medium with
 # erase_target overwrites it only after "erase <name>".
 qemu_ovmf_install_test(
     name = "self_installing_prompt_erase_test",
@@ -914,8 +926,22 @@ qemu_ovmf_install_test(
     ],
     expected_target = "target",
     machine_args = _INSTALL_MACHINE_ARGS,
-    medium = ":self_installing_unmatched_medium",
+    medium = ":self_installing_erase_unmatched_medium",
     target_disks = _INSTALL_NOT_EMPTY_TARGET_DISKS,
+)
+
+# Without "erase <name>", even a medium with erase_target aborts and leaves the named disk with its LUKS2 volume
+# unchanged.
+qemu_ovmf_install_test(
+    name = "self_installing_prompt_erase_unconfirmed_test",
+    expect_prompt = [
+        "{target}",
+        "{target}",
+    ],
+    expected_failure = "INSTALLER_ABORTED",
+    machine_args = _INSTALL_MACHINE_ARGS,
+    medium = ":self_installing_erase_unmatched_medium",
+    target_disks = _INSTALL_LUKS2_TARGET_DISKS,
 )
 
 # Without "erase <name>", the installer aborts and leaves the named disk with its LUKS2 volume unchanged.

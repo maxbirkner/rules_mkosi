@@ -459,13 +459,20 @@ read_uptime() {
     printf '%s\n' "${uptime%%.*}"
 }
 
-# Reads one line from the console $1 into $state/prompt/$1.line. It marks the console as opened before it reads, and
-# also when it cannot open it, so that the prompt only appears once every console it can read is open.
+# Reads one line from the console $1 into $state/prompt/$1.line, and an empty one at an end of file, such as Ctrl+D,
+# also after a partial line, so that the operator is asked again. It creates $state/prompt/$1.open once it has opened
+# the console, or $state/prompt/$1.failed if it cannot open it.
 read_console_line() {
-    if { : >"$state/prompt/$1.open" && IFS= read -r line; } <"/dev/$1" 2>/dev/null; then
-        printf '%s\n' "$line" >"$state/prompt/$1.tmp" && mv "$state/prompt/$1.tmp" "$state/prompt/$1.line"
+    line=
+    status=0
+    if ! { : >"$state/prompt/$1.open" && { IFS= read -r line || status=$?; }; } <"/dev/$1" 2>/dev/null; then
+        : >"$state/prompt/$1.failed"
+        return 0
     fi
-    : >"$state/prompt/$1.open"
+    if [ "$status" -ne 0 ]; then
+        line=
+    fi
+    printf '%s\n' "$line" >"$state/prompt/$1.tmp" && mv "$state/prompt/$1.tmp" "$state/prompt/$1.line"
 }
 
 stop_readers() {
@@ -477,7 +484,8 @@ stop_readers() {
 }
 
 # Prints the prompt $1 on the consoles and sets answer to the words of the first line typed on any active console, each
-# separated by one space, without control characters. Fails with INSTALLER_PROMPT_TIMEOUT at prompt_deadline.
+# separated by one space, without control characters. Fails with INSTALLER_PROMPT_UNAVAILABLE at once if it cannot
+# read any active console, and with INSTALLER_PROMPT_TIMEOUT at prompt_deadline.
 read_answer() {
     rm -rf "$state/prompt"
     mkdir -p "$state/prompt"
@@ -490,12 +498,21 @@ read_answer() {
     done
     # A tty discards input while nobody has it open, so the readers open every console before the prompt appears.
     waited=0
+    opened=0
     for console in $consoles; do
-        while [ ! -e "$state/prompt/$console.open" ] && [ "$waited" -lt 50 ]; do
+        while [ ! -e "$state/prompt/$console.open" ] && [ ! -e "$state/prompt/$console.failed" ] &&
+            [ "$waited" -lt 50 ]; do
             sleep 0.1
             waited=$((waited + 1))
         done
+        if [ -e "$state/prompt/$console.open" ]; then
+            opened=$((opened + 1))
+        fi
     done
+    if [ "$opened" -eq 0 ]; then
+        stop_readers
+        fail INSTALLER_PROMPT_UNAVAILABLE "no active console can be read to choose a target disk: ${consoles:-none}"
+    fi
     say "$1"
     while :; do
         for file in "$state/prompt/"*.line; do
@@ -518,7 +535,8 @@ read_answer() {
 }
 
 # Asks the operator for the kernel name of one of the candidates and sets target to it. A disk that is not empty needs
-# "erase <name>" too with rules_mkosi.install=require, which then switches this installation to --empty=force.
+# "erase <name>" too, also with rules_mkosi.install=force, because the prompt only appears when the selector did not
+# identify the target, and a mistyped name must not erase a data disk; it then switches to --empty=force.
 ask_target() {
     if [ -z "$candidates" ]; then
         fail INSTALLER_TARGET_AMBIGUOUS "no disk can hold the release"
@@ -537,9 +555,11 @@ ask_target() {
         done
         if [ -z "$choice" ]; then
             say "'$answer' is not one of the candidate disks:$candidates"
+            # A console that only returns ends of file, such as one that hung up, asks again once a second at most.
+            sleep 1
         fi
     done
-    if [ "$mode" = require ] && ! is_empty "$choice"; then
+    if ! is_empty "$choice"; then
         read_answer "type 'erase $choice' to erase /dev/$choice, which is not empty, or anything else to abort"
         if [ "$answer" != "erase $choice" ]; then
             fail INSTALLER_ABORTED "the operator did not confirm erasing /dev/$choice"

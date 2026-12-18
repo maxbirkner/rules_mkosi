@@ -22,7 +22,7 @@ _INSTALLER_FILES = {
 }
 
 def _declare_release():
-    """Declares the self-installing release and the media of both install modes, of an unmatched and of no selector."""
+    """Declares the self-installing release and media of both install modes with a matching, unmatched or no selector."""
     mkosi_config_tree(
         name = "self_installing_config_tree",
         srcs = native.glob(["testdata/self-installing-config/**"]),
@@ -50,6 +50,7 @@ def _declare_release():
         ("self_installing_erase_medium", ":self_installing_erase_addon", ["/devices/pci0000:00/0000:00:06.0/*"]),
         # No target disk sits behind the root port in slot 0x1d.
         ("self_installing_unmatched_medium", ":self_installing_addon", ["/devices/pci0000:00/0000:00:1d.0/*"]),
+        ("self_installing_erase_unmatched_medium", ":self_installing_erase_addon", ["/devices/pci0000:00/0000:00:1d.0/*"]),
         # Without a selector, the installer installs onto the only empty disk, or asks for the target.
         ("self_installing_unselected_medium", ":self_installing_addon", []),
     ):

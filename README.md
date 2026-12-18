@@ -339,7 +339,7 @@ Sign the addon for a Secure Boot medium with `secure_boot_signing_request(image 
 Its `raw_image` output group holds only the disk image, and `qemu_ovmf_boot_test` boots it like an image.
 In install mode, the release's installer finds the disk that the medium selects, copies the release's ESP as built, its root and verity partitions and its empty A/B slots onto it with systemd-repart, verifies the copies and powers off; remove the medium before the device boots again.
 It writes only to an empty disk unless the addon erases; units that must not run while installing add `ConditionKernelCommandLine=!rules_mkosi.install`.
-If the selector, or without one emptiness, gives no disk or several, it lists the candidate disks on every active console and asks for the target's kernel name there, so add `console=tty0` to the kernel command line to answer with a screen and keyboard besides the serial console; a disk that is not empty also needs `erase <name>` unless the addon erases.
+If the selector, or without one emptiness, gives no disk or several, it lists the candidate disks on every active console and asks for the target's kernel name there, so add `console=tty0` to the kernel command line to answer with a screen and keyboard besides the serial console; a disk that is not empty chosen there also needs `erase <name>`, even if the addon erases.
 When it cannot install, for example after `abort` or 10 minutes without an answer, it prints a `rules_mkosi: install failed: <CODE>: <reason>` line on the consoles and powers off.
 [Self-installing images](docs/design/0006-self-installing-images.md) describes the installer and its error codes.
 
