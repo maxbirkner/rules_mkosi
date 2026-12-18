@@ -338,7 +338,9 @@ The pristine ESP, which the installer copies to the target, has no addon, so the
 Sign the addon for a Secure Boot medium with `secure_boot_signing_request(image = ":install")` and `secure_boot_import_response`, with the certificate of the image's UKI; analysis fails for an unsigned addon on a signed image, a signed one on an unsigned image, another certificate, and an image that declares signing material unless it is the `secure_boot_signed_image` that signs it as declared, as for [`sysupdate_payload`](docs/sysupdate-ab.md#versions-derived-from-the-inputs).
 Its `raw_image` output group holds only the disk image, and `qemu_ovmf_boot_test` boots it like an image.
 In install mode, the release's installer finds the disk that the medium selects, copies the release's ESP as built, its root and verity partitions and its empty A/B slots onto it with systemd-repart, verifies the copies and powers off; remove the medium before the device boots again.
-It writes only to an empty disk unless the addon erases, and stops with a `rules_mkosi: install failed: <CODE>: <reason>` line on the console and powers off if the selector does not match exactly one disk; units that must not run while installing add `ConditionKernelCommandLine=!rules_mkosi.install`.
+It writes only to an empty disk unless the addon erases; units that must not run while installing add `ConditionKernelCommandLine=!rules_mkosi.install`.
+If the selector, or without one emptiness, gives no disk or several, it lists the candidate disks on every active console and asks for the target's kernel name there, so add `console=tty0` to the kernel command line to answer with a screen and keyboard besides the serial console; a disk that is not empty chosen there also needs `erase <name>`, even if the addon erases.
+When it cannot install, for example after `abort` or 10 minutes without an answer, it prints a `rules_mkosi: install failed: <CODE>: <reason>` line on the consoles and powers off.
 [Self-installing images](docs/design/0006-self-installing-images.md) describes the installer and its error codes.
 
 `qemu_ovmf_install_test` boots a medium as a USB drive with blank target disks behind PCI Express root ports in declared slots, checks that the expected disk holds the release and the other disks and the medium are unchanged, and boots the installed disk:
@@ -355,6 +357,8 @@ qemu_ovmf_install_test(
     ],
 )
 ```
+
+`expect_prompt` types answers into the serial console, one each time the installer asks, such as `expect_prompt = ["{target}", "erase {target}"]`, where `{<disk name>}` stands for the kernel name that the guest gives that target disk.
 
 ### Compressed read-only roots
 

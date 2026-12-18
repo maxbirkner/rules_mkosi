@@ -22,7 +22,7 @@ _INSTALLER_FILES = {
 }
 
 def _declare_release():
-    """Declares the self-installing release and the media of both install modes and of an unmatched selector."""
+    """Declares the self-installing release and media of both install modes with a matching, unmatched or no selector."""
     mkosi_config_tree(
         name = "self_installing_config_tree",
         srcs = native.glob(["testdata/self-installing-config/**"]),
@@ -50,6 +50,9 @@ def _declare_release():
         ("self_installing_erase_medium", ":self_installing_erase_addon", ["/devices/pci0000:00/0000:00:06.0/*"]),
         # No target disk sits behind the root port in slot 0x1d.
         ("self_installing_unmatched_medium", ":self_installing_addon", ["/devices/pci0000:00/0000:00:1d.0/*"]),
+        ("self_installing_erase_unmatched_medium", ":self_installing_erase_addon", ["/devices/pci0000:00/0000:00:1d.0/*"]),
+        # Without a selector, the installer installs onto the only empty disk, or asks for the target.
+        ("self_installing_unselected_medium", ":self_installing_addon", []),
     ):
         installer_medium(
             name = name,
@@ -104,6 +107,7 @@ def _install_config_test_impl(ctx):
     install, installed = config["phases"]
     asserts.equals(env, ("install", True, 480), (install["name"], install["boot_image"], install["boot_timeout_seconds"]))
     asserts.equals(env, ["rules_mkosi: installed "], install["progress_markers"])
+    asserts.equals(env, ([], {}), (install["serial_input"], install["serial_input_devpaths"]))
     asserts.equals(env, " on /devices/pci0000:00/0000:00:06.0/", install["readiness_marker"])
     asserts.equals(env, (["target"], ["spare"], [], True), (
         install["expect_installed"],
@@ -137,6 +141,21 @@ def _failure_config_test_impl(ctx):
 # An install test that expects a failure boots only the medium, which must leave every disk as it was.
 _failure_config_test = analysistest.make(_failure_config_test_impl)
 
+def _prompt_config_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    install, _ = _written_config(env)["phases"]
+    asserts.equals(env, [["rules_mkosi: type ", "{target}\n"], ["rules_mkosi: type ", "erase {target}\n"]], install["serial_input"])
+    asserts.equals(
+        env,
+        {"spare": "/devices/pci0000:00/0000:00:07.0/", "target": "/devices/pci0000:00/0000:00:06.0/"},
+        install["serial_input_devpaths"],
+    )
+    asserts.equals(env, ["rules_mkosi: type ", "rules_mkosi: type ", "rules_mkosi: installed "], install["progress_markers"])
+    return analysistest.end(env)
+
+# An install test with expect_prompt types each answer after one more prompt and maps each disk to its root port.
+_prompt_config_test = analysistest.make(_prompt_config_test_impl)
+
 _DISKS = [{"name": "target", "pci_slot": 6, "size_mib": 1536}]
 
 # (subject, attributes, expected error) of install test configurations that analysis must reject.
@@ -145,6 +164,8 @@ _CONFIG_FAILURES = [
     ("install_config_neither", {}, "set exactly one of expected_target and expected_failure"),
     ("install_config_unknown_target", {"expected_target": "other"}, 'expected_target "other" is not one of the target_disks ["target"]'),
     ("install_config_code", {"expected_failure": "target not empty"}, "must be an installer error code such as INSTALLER_TARGET_NOT_EMPTY"),
+    ("install_config_prompt_disk", {"expect_prompt": ["{other}"], "expected_target": "target"}, 'expect_prompt answer "{other}": each {...} must name one of the target_disks ["target"]'),
+    ("install_config_prompt_line", {"expect_prompt": ["abort\n"], "expected_failure": "INSTALLER_ABORTED"}, 'expect_prompt answer "abort\\n" must be a single line'),
     (
         "install_config_deadlines",
         {"expected_target": "target", "install_timeout_seconds": 900},
@@ -229,12 +250,17 @@ def self_installing_test_suite(name):
         name = "self_installing_failure_config_test",
         target_under_test = ":self_installing_not_empty_test_config",
     )
+    _prompt_config_test(
+        name = "self_installing_prompt_config_test",
+        target_under_test = ":self_installing_prompt_erase_test_config",
+    )
     native.test_suite(
         name = name,
         tests = [
             ":self_installing_absent_test",
             ":self_installing_failure_config_test",
             ":self_installing_install_config_test",
+            ":self_installing_prompt_config_test",
             ":self_installing_staged_test",
         ] + _failure_tests() + _config_failure_tests(),
     )

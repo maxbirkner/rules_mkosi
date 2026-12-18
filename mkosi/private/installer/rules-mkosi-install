@@ -4,12 +4,16 @@
 # rules_mkosi.install=force to the kernel command line. See docs/design/0006-self-installing-images.md.
 #
 # It prints its progress, and on failure one "rules_mkosi: install failed: <CODE>: <reason>" line, on every active
-# console, and exits; the service then powers the system off in both cases.
+# console, and exits; the service then powers the system off in both cases. When the selector gives no disk or several,
+# it lists the candidates and reads the target's kernel name from whichever active console the operator types on.
 #
 # "rules-mkosi-install --check-selector <installer.conf>" only checks a target disk selector, such as one edited on a
 # medium's ESP, and prints its TargetDevpath= globs, one per line.
 set -eu
 export LC_ALL=C
+# Ctrl+C, Ctrl+\ or Ctrl+Z typed on a console must never stop the installer, or systemd-repart while it writes, even if
+# the console became their controlling terminal; the prompt takes "abort" instead.
+trap '' INT QUIT TSTP
 
 state=/run/rules-mkosi-install
 loader_device_part_uuid=/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
@@ -21,6 +25,8 @@ mib=1048576
 newline='
 '
 consoles_file=/sys/class/tty/console/active
+# How long the prompt waits in total for the operator's answers, so that an unattended device never waits forever.
+prompt_seconds=600
 # The characters besides letters and digits that a TargetDevpath= glob may contain, as installer_medium's
 # target_devpaths documents them; installer_selector_test checks that both allow the same ones.
 devpath_symbols='/:._-+!,@~=*?[]^'
@@ -370,10 +376,13 @@ matches_selector() {
     return "$matched"
 }
 
-describe() {
+describe_candidate() {
     if is_empty "$1"; then emptiness=empty; else emptiness="not empty"; fi
-    say "  /dev/$1: $(size_bytes "$1") bytes, $(property "$1" ID_MODEL) $(property "$1" ID_SERIAL_SHORT)," \
-        "$emptiness, $(devpath "$1")"
+    # udev reports only ID_SERIAL for virtio disks.
+    serial=$(property "$1" ID_SERIAL_SHORT)
+    if [ -z "$serial" ]; then serial=$(property "$1" ID_SERIAL); fi
+    say "  /dev/$1: $(size_bytes "$1") bytes, model $(property "$1" ID_MODEL), serial $serial, $emptiness," \
+        "$(devpath "$1")"
 }
 
 # Prints the logical block size of the disk $1 in bytes.
@@ -381,24 +390,189 @@ sector_size() {
     cat "/sys/block/$1/queue/logical_block_size"
 }
 
-# Sets target to the one candidate disk that the selector, or without one emptiness, selects, and target_devpath,
-# target_serial and target_diskseq to what identifies it.
-select_target() {
+# Records the disk sequence number, DEVPATH and serial number of the disk $1, which identify it until it is written.
+remember_disk() {
+    mkdir -p "$state/disks"
+    {
+        cat "/sys/block/$1/diskseq"
+        devpath "$1"
+        property "$1" ID_SERIAL
+    } >"$state/disks/$1"
+}
+
+# Sets target to the disk $1 and target_diskseq, target_devpath and target_serial to what identified it when it was
+# listed as a candidate.
+choose_disk() {
+    target=$1
+    {
+        read -r target_diskseq
+        read -r target_devpath
+        target_serial=
+        read -r target_serial || :
+    } <"$state/disks/$target"
+    say "installing onto /dev/$target at $target_devpath"
+}
+
+# Sets candidates to the disks that can hold the release and excluded to "<disk>:<reason>" words for the other disks
+# except the source.
+list_candidates() {
     candidates=
     excluded=
     for disk in $(list_disks); do
-        if [ "$disk" = "$source" ] || [ "$(cat "/sys/block/$disk/ro")" != 0 ] ||
-            [ "$(size_bytes "$disk")" -lt "$required" ]; then
+        if [ "$disk" = "$source" ]; then
             continue
-        fi
+        elif [ "$(cat "/sys/block/$disk/ro")" != 0 ]; then
+            excluded="$excluded $disk:read-only"
+        elif [ "$(size_bytes "$disk")" -lt "$required" ]; then
+            excluded="$excluded $disk:too-small"
         # The release's ESP is a FAT file system for the source's sector size, which firmware does not mount from a
         # disk with other sectors.
-        if [ "$(sector_size "$disk")" != "$(sector_size "$source")" ]; then
-            excluded="$excluded $disk"
+        elif [ "$(sector_size "$disk")" != "$(sector_size "$source")" ]; then
+            excluded="$excluded $disk:sector-size"
         else
+            remember_disk "$disk"
             candidates="$candidates $disk"
         fi
     done
+}
+
+# Prints every candidate disk and every excluded disk with the reason on the consoles.
+show_candidates() {
+    say "candidate disks of at least $required bytes with $(sector_size "$source")-byte sectors:"
+    for disk in $candidates; do
+        describe_candidate "$disk"
+    done
+    for entry in $excluded; do
+        disk=${entry%%:*}
+        case ${entry#*:} in
+        read-only) reason=read-only ;;
+        too-small) reason="$(size_bytes "$disk") bytes, smaller than the release" ;;
+        *) reason="$(sector_size "$disk")-byte sectors, unlike the medium" ;;
+        esac
+        say "  excluded /dev/$disk: $reason, $(devpath "$disk")"
+    done
+}
+
+# Prints the seconds since boot, which unlike the wall clock never jump.
+read_uptime() {
+    read -r uptime _ </proc/uptime
+    printf '%s\n' "${uptime%%.*}"
+}
+
+# Reads one line from the console $1 into $state/prompt/$1.line, and an empty one at an end of file, such as Ctrl+D,
+# also after a partial line, so that the operator is asked again. It creates $state/prompt/$1.open once it has opened
+# the console, or $state/prompt/$1.failed if it cannot open it.
+read_console_line() {
+    line=
+    status=0
+    if ! { : >"$state/prompt/$1.open" && { IFS= read -r line || status=$?; }; } <"/dev/$1" 2>/dev/null; then
+        : >"$state/prompt/$1.failed"
+        return 0
+    fi
+    if [ "$status" -ne 0 ]; then
+        line=
+    fi
+    printf '%s\n' "$line" >"$state/prompt/$1.tmp" && mv "$state/prompt/$1.tmp" "$state/prompt/$1.line"
+}
+
+stop_readers() {
+    for reader in $readers; do
+        kill "$reader" 2>/dev/null || :
+    done
+    wait
+    readers=
+}
+
+# Prints the prompt $1 on the consoles and sets answer to the words of the first line typed on any active console, each
+# separated by one space, without control characters. Fails with INSTALLER_PROMPT_UNAVAILABLE at once if it cannot
+# read any active console, and with INSTALLER_PROMPT_TIMEOUT at prompt_deadline.
+read_answer() {
+    rm -rf "$state/prompt"
+    mkdir -p "$state/prompt"
+    consoles=
+    read -r consoles <"$consoles_file" || :
+    readers=
+    for console in $consoles; do
+        read_console_line "$console" &
+        readers="$readers $!"
+    done
+    # A tty discards input while nobody has it open, so the readers open every console before the prompt appears.
+    waited=0
+    opened=0
+    for console in $consoles; do
+        while [ ! -e "$state/prompt/$console.open" ] && [ ! -e "$state/prompt/$console.failed" ] &&
+            [ "$waited" -lt 50 ]; do
+            sleep 0.1
+            waited=$((waited + 1))
+        done
+        if [ -e "$state/prompt/$console.open" ]; then
+            opened=$((opened + 1))
+        fi
+    done
+    if [ "$opened" -eq 0 ]; then
+        stop_readers
+        fail INSTALLER_PROMPT_UNAVAILABLE "no active console can be read to choose a target disk: ${consoles:-none}"
+    fi
+    say "$1"
+    while :; do
+        for file in "$state/prompt/"*.line; do
+            if [ -f "$file" ]; then
+                stop_readers
+                set -f
+                # shellcheck disable=SC2046 # Splits the line into words.
+                set -- $(tr -d '\000-\037\177' <"$file")
+                set +f
+                answer="$*"
+                return 0
+            fi
+        done
+        if [ "$(read_uptime)" -ge "$prompt_deadline" ]; then
+            stop_readers
+            fail INSTALLER_PROMPT_TIMEOUT "nobody chose a target disk within $prompt_seconds seconds"
+        fi
+        sleep 1
+    done
+}
+
+# Asks the operator for the kernel name of one of the candidates and sets target to it. A disk that is not empty needs
+# "erase <name>" too, also with rules_mkosi.install=force, because the prompt only appears when the selector did not
+# identify the target, and a mistyped name must not erase a data disk; it then switches to --empty=force.
+ask_target() {
+    if [ -z "$candidates" ]; then
+        fail INSTALLER_TARGET_AMBIGUOUS "no disk can hold the release"
+    fi
+    prompt_deadline=$(($(read_uptime) + prompt_seconds))
+    choice=
+    while [ -z "$choice" ]; do
+        read_answer "type the kernel name of the disk to install onto, one of:$candidates; or abort"
+        if [ "$answer" = abort ]; then
+            fail INSTALLER_ABORTED "the operator aborted the installation"
+        fi
+        for disk in $candidates; do
+            if [ "$answer" = "$disk" ]; then
+                choice=$disk
+            fi
+        done
+        if [ -z "$choice" ]; then
+            say "'$answer' is not one of the candidate disks:$candidates"
+            # A console that only returns ends of file, such as one that hung up, asks again once a second at most.
+            sleep 1
+        fi
+    done
+    if ! is_empty "$choice"; then
+        read_answer "type 'erase $choice' to erase /dev/$choice, which is not empty, or anything else to abort"
+        if [ "$answer" != "erase $choice" ]; then
+            fail INSTALLER_ABORTED "the operator did not confirm erasing /dev/$choice"
+        fi
+        mode=force
+    fi
+    choose_disk "$choice"
+}
+
+# Sets target to the one candidate disk that the selector, or without one emptiness, selects, or else to the disk that
+# the operator chooses, and target_diskseq, target_devpath and target_serial to what identifies it.
+select_target() {
+    list_candidates
     matches=
     count=0
     for disk in $candidates; do
@@ -408,30 +582,21 @@ select_target() {
             count=$((count + 1))
         fi
     done
-    if [ "$count" -ne 1 ]; then
-        say "candidate disks of at least $required bytes:"
-        for disk in $candidates; do
-            describe "$disk"
-        done
-        for disk in $excluded; do
-            say "  excluded /dev/$disk at $(devpath "$disk"):" \
-                "$(sector_size "$disk")-byte sectors, not $(sector_size "$source") like the medium"
-        done
-        if [ -n "$patterns" ]; then
-            fail INSTALLER_TARGET_AMBIGUOUS \
-                "$count candidate disks match TargetDevpath=$(printf '%s' "$patterns" | tr '\n' ' ')"
-        fi
-        fail INSTALLER_TARGET_AMBIGUOUS "$count candidate disks are empty"
+    if [ "$count" -eq 1 ]; then
+        choose_disk "${matches# }"
+        return 0
     fi
-    target=${matches# }
-    target_devpath=$(devpath "$target")
-    target_serial=$(property "$target" ID_SERIAL)
-    target_diskseq=$(cat "/sys/block/$target/diskseq")
-    say "installing onto /dev/$target at $target_devpath"
+    show_candidates
+    if [ -n "$patterns" ]; then
+        say "$count candidate disks match TargetDevpath=$(printf '%s' "$patterns" | tr '\n' ' ')"
+    else
+        say "$count candidate disks are empty"
+    fi
+    ask_target
 }
 
 # Fails unless /dev/disk/by-diskseq/<the target's diskseq> is still the disk at the DEVPATH with the serial number that
-# select_target found, so that a disk swapped since then is never written.
+# list_candidates found, so that a disk swapped since then, also while the prompt waited, is never written.
 check_target_unchanged() {
     if [ "$(readlink -f "/dev/disk/by-diskseq/$target_diskseq")" != "/dev/$target" ] ||
         [ "$(devpath "$target")" != "$target_devpath" ] ||

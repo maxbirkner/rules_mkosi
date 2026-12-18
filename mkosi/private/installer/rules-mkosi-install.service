@@ -1,5 +1,7 @@
 # Started by rules-mkosi-install.target, which the install addon of an installation medium selects together with
-# rules_mkosi.install=. The installer prints its progress and errors on every active console itself.
+# rules_mkosi.install=. The installer prints its progress and errors on every active console itself, and reads the
+# operator's answers from them when it asks for the target disk. Type=exec ends the start job once the installer runs,
+# so that systemd does not print "Job ... running" status lines over its prompt on the console while it waits.
 [Unit]
 Description=Install the release from the installation medium onto the target disk
 Documentation=https://github.com/maxbirkner/rules_mkosi/blob/main/docs/design/0006-self-installing-images.md
@@ -9,7 +11,7 @@ SuccessAction=poweroff
 FailureAction=poweroff
 
 [Service]
-Type=oneshot
+Type=exec
 ExecStart=/usr/libexec/rules-mkosi-install
 StandardOutput=journal
 StandardError=journal

@@ -149,3 +149,33 @@ qemu_ovmf_install_test(
         },
     ],
 )
+
+# No disk sits behind the root port in slot 6 that the medium selects, so it lists both disks and asks for the target;
+# the answer aborts the installation. Reusing the medium keeps a second disk image off the consumer suite's disk.
+qemu_ovmf_install_test(
+    name = "example_os_prompt_test",
+    expect_prompt = ["abort"],
+    expected_failure = "INSTALLER_ABORTED",
+    machine_args = [
+        "-machine",
+        "q35",
+        "-m",
+        "1024M",
+    ],
+    medium = ":example_os_installer",
+    tags = ["cpu:2"],
+    target_disks = [
+        {
+            "interface": "nvme",
+            "name": "first",
+            "pci_slot": 7,
+            "size_mib": 2048,
+        },
+        {
+            "interface": "nvme",
+            "name": "second",
+            "pci_slot": 8,
+            "size_mib": 2048,
+        },
+    ],
+)

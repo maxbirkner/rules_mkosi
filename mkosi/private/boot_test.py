@@ -548,6 +548,9 @@ class _BootOptions:
     # (marker, text) pairs: once marker appears on the serial console after the previous pair's marker, and before
     # readiness, text is typed into it.
     serial_input: tuple[tuple[str, str], ...] = ()
+    # (placeholder, DEVPATH prefix) pairs: {placeholder} in a serial_input text is typed as the kernel name of the last
+    # DEVPATH below the prefix that the serial console showed before the text's marker.
+    serial_input_devpaths: tuple[tuple[str, str], ...] = ()
     expected_failure_marker: str = ""
     stop_after_readiness: bool = False
     allow_reboot: bool = False
@@ -853,22 +856,50 @@ def _fail_readiness_timeout(files: _BootFiles, observation: _SerialObservation, 
     files.fail(timeout_kind, "did not observe exact serial marker %r" % missing_marker)
 
 
-class _SerialInput:
-    """Types the text of each (marker, text) pair into the serial console once, after its marker appears in order."""
+def _find_kernel_name(serial: bytes, devpath_prefix: str) -> str:
+    """Returns the kernel name at the end of the last DEVPATH below devpath_prefix in serial.
 
-    def __init__(self, pairs: Sequence[tuple[str, str]], descriptor: int | None) -> None:
+    Skips a glob such as a selector's, whose last component is no kernel name. Raises ValueError when serial shows no
+    such DEVPATH.
+    """
+    end = len(serial)
+    while (start := serial.rfind(devpath_prefix.encode(), 0, end)) >= 0:
+        name = serial[start:].split(maxsplit=1)[0].decode(errors="replace").rstrip(",:;").rsplit("/", 1)[-1]
+        if name.isascii() and name.isalnum():
+            return name
+        end = start
+    raise ValueError("the serial console showed no disk below {} before the prompt".format(devpath_prefix))
+
+
+class _SerialInput:
+    """Types the text of each (marker, text) pair into the serial console once, after its marker appears in order.
+
+    Each {placeholder} of devpaths in a text is replaced by the kernel name of the last DEVPATH below the placeholder's
+    prefix that the serial console showed before the marker.
+    """
+
+    def __init__(
+        self, pairs: Sequence[tuple[str, str]], descriptor: int | None, devpaths: Mapping[str, str] | None = None
+    ) -> None:
         self._pairs = pairs
         self._descriptor = descriptor
+        self._devpaths = devpaths or {}
         self._next = 0
         self._offset = 0
 
     def answer_prompts(self, serial: bytes) -> None:
-        """Types the text of every pair whose marker serial now contains after the marker of the previous pair."""
+        """Types the text of every pair whose marker serial now contains after the marker of the previous pair.
+
+        Raises ValueError when a text names a disk that the serial console did not show.
+        """
         while self._next < len(self._pairs):
             marker, text = self._pairs[self._next]
             found = serial.find(marker.encode(), self._offset)
             if found < 0:
                 return
+            for placeholder, prefix in self._devpaths.items():
+                if "{%s}" % placeholder in text:
+                    text = text.replace("{%s}" % placeholder, _find_kernel_name(serial[:found], prefix))
             if self._descriptor is not None:
                 data = text.encode()
                 while data:
@@ -893,7 +924,10 @@ def _await_readiness(
     while True:
         observation = _observe(files, readiness)
         if serial_input:
-            serial_input.answer_prompts(observation.serial)
+            try:
+                serial_input.answer_prompts(observation.serial)
+            except ValueError as error:
+                files.fail("SERIAL_INPUT_FAILURE", str(error), include_firmware_log=False)
         if readiness.expected_failure_marker:
             if _expected_failure_observed(files, observation, readiness.expected_failure_marker):
                 _stop_process(process)
@@ -1124,7 +1158,7 @@ def _run_qemu(
                 host.sleep,
             )
             print("QEMU accelerator: {}".format(evidence.accelerator or "unknown"), flush=True)
-            answers = _SerialInput(options.serial_input, serial_input)
+            answers = _SerialInput(options.serial_input, serial_input, dict(options.serial_input_devpaths))
             if _await_readiness(files, process, _make_readiness(options), host.monotonic, host.sleep, answers):
                 return
             _await_clean_shutdown(files, process, options.shutdown_markers, options.shutdown_timeout_seconds)
@@ -1463,6 +1497,7 @@ def _parse_phases(config: Mapping[str, Any], options: _BootOptions) -> list[_Pha
                     readiness_marker=phase["readiness_marker"],
                     progress_markers=tuple(phase.get("progress_markers", ())),
                     serial_input=tuple((marker, text) for marker, text in phase.get("serial_input", ())),
+                    serial_input_devpaths=tuple(sorted(phase.get("serial_input_devpaths", {}).items())),
                     boot_timeout_seconds=phase.get("boot_timeout_seconds", options.boot_timeout_seconds),
                 ),
                 boot_image=phase["boot_image"],
