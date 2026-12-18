@@ -29,6 +29,7 @@ _EXPECTED_PHASES = [
         "progress_markers": ["COPYING"],
         "readiness_marker": "INSTALLED",
         "serial_input": [["type yes", "yes\n"]],
+        "serial_input_devpaths": {"target": "/devices/pci0000:00/0000:00:06.0/"},
         "target_disks": ["target", "spare"],
     },
     {
@@ -44,6 +45,7 @@ _EXPECTED_PHASES = [
         "progress_markers": [],
         "readiness_marker": "DEFAULT READY",
         "serial_input": [],
+        "serial_input_devpaths": {},
         "target_disks": ["target"],
     },
 ]
@@ -112,6 +114,11 @@ _FAILURE_CASES = [
         "serial_input",
         {"phases": [{"name": "first", "serial_input": [["prompt"]]}]},
         "serial_input must be a list of [marker, text] pairs of nonempty strings",
+    ),
+    (
+        "serial_input_devpaths",
+        {"phases": [{"name": "first", "serial_input_devpaths": {"{target}": "/devices/pci0000:00/0000:00:06.0/"}}]},
+        "serial_input_devpaths must map placeholders without braces to DEVPATH prefixes",
     ),
     (
         "deadlines",
@@ -183,6 +190,7 @@ def _declare_subject():
                 "progress_markers": ["COPYING"],
                 "readiness_marker": "INSTALLED",
                 "serial_input": [["type yes", "yes\n"]],
+                "serial_input_devpaths": {"target": "/devices/pci0000:00/0000:00:06.0/"},
             },
             {
                 "boot_image": False,

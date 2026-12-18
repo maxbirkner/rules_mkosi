@@ -149,3 +149,39 @@ qemu_ovmf_install_test(
         },
     ],
 )
+
+# A medium without a selector, which installs onto the only empty disk and otherwise asks for the target disk.
+installer_medium(
+    name = "example_os_unselected_installer",
+    addon = ":install",
+    image = ":example_os",
+)
+
+# With two empty disks, the medium lists both and asks for the target; the answer aborts the installation.
+qemu_ovmf_install_test(
+    name = "example_os_prompt_test",
+    expect_prompt = ["abort"],
+    expected_failure = "INSTALLER_ABORTED",
+    machine_args = [
+        "-machine",
+        "q35",
+        "-m",
+        "1024M",
+    ],
+    medium = ":example_os_unselected_installer",
+    tags = ["cpu:2"],
+    target_disks = [
+        {
+            "interface": "nvme",
+            "name": "target",
+            "pci_slot": 6,
+            "size_mib": 2048,
+        },
+        {
+            "interface": "nvme",
+            "name": "spare",
+            "pci_slot": 7,
+            "size_mib": 2048,
+        },
+    ],
+)

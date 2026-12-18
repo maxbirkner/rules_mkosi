@@ -305,6 +305,7 @@ _PHASE_KEYS = [
     "progress_markers",
     "readiness_marker",
     "serial_input",
+    "serial_input_devpaths",
     "target_disks",
 ]
 
@@ -389,6 +390,19 @@ def _validate_serial_input(phase_name, pairs):
         ))
     return pairs
 
+def _validate_serial_input_devpaths(phase_name, devpaths):
+    """Validates the placeholders of a phase's serial_input_devpaths and returns them."""
+    if type(devpaths) != "dict" or any([
+        type(placeholder) != "string" or type(prefix) != "string" or not placeholder or "{" in placeholder or
+        "}" in placeholder or not prefix.startswith("/devices/")
+        for placeholder, prefix in devpaths.items()
+    ]):
+        fail("phase %r: serial_input_devpaths must map placeholders without braces to DEVPATH prefixes, got %r" % (
+            phase_name,
+            devpaths,
+        ))
+    return devpaths
+
 def _validate_disk_interfaces(phase_name, interfaces, disks):
     """Fails unless interfaces maps target disks to controllers; returns interfaces."""
     if type(interfaces) != "dict":
@@ -457,6 +471,7 @@ def _validate_phase(phase, disks, defaults):
         "progress_markers": _validate_strings(name, "progress_markers", phase.get("progress_markers", [])),
         "readiness_marker": marker,
         "serial_input": _validate_serial_input(name, phase.get("serial_input", [])),
+        "serial_input_devpaths": _validate_serial_input_devpaths(name, phase.get("serial_input_devpaths", {})),
         "target_disks": target_disks,
     }
 
@@ -522,6 +537,8 @@ own; the deadlines of all phases together with the cleanup margin must fit test_
 - `progress_markers`: Exact serial markers that must appear in this order before readiness_marker.
 - `serial_input`: `[marker, text]` pairs; once a marker appears after the previous pair's marker, and before
   readiness, its text is typed into the serial console.
+- `serial_input_devpaths`: Placeholders mapped to DEVPATH prefixes; `{placeholder}` in a serial_input text is typed as
+  the kernel name at the end of the last DEVPATH below the prefix that the serial console showed before the marker.
 - `expect_partition_labels`: Target disk names mapped to the labels that the partitions of their GPT must have, in
   table order, after the phase.
 - `expect_blank`: Names of the target disks that must still hold only zeros after the phase.
@@ -588,12 +605,42 @@ def qemu_ovmf_phases_test(name, image, phases, target_disks = [], secure_boot = 
 
 _INSTALLED_MARKER = "rules_mkosi: installed "
 _INSTALL_FAILED_MARKER = "rules_mkosi: install failed: "
+
+# The start of every line with which the installer asks the operator for an answer.
+_PROMPT_MARKER = "rules_mkosi: type "
 _FAILURE_CODE_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
 _HEX_DIGITS = "0123456789abcdef"
 
 def _format_root_port(slot):
     """Returns the DEVPATH prefix of the devices behind the PCI Express root port in slot of pcie.0."""
     return "/devices/pci0000:00/0000:00:%s%s.0/" % (_HEX_DIGITS[slot // 16], _HEX_DIGITS[slot % 16])
+
+def _validate_prompt_answers(answers, disks):
+    """Fails unless every answer is one line whose {placeholders} name target disks."""
+    for answer in answers:
+        if "\n" in answer or "\r" in answer:
+            fail("expect_prompt answer %r must be a single line" % answer)
+        for part in answer.split("{")[1:]:
+            if "}" not in part or part.split("}")[0] not in disks:
+                fail("expect_prompt answer %r: each {...} must name one of the target_disks %r" % (
+                    answer,
+                    sorted(disks.keys()),
+                ))
+
+def _list_prompt_answers(answers, disks):
+    """Returns the progress markers and serial input of the install phase that answer the installer's prompts.
+
+    disks maps the names of the target disks to their configuration.
+    """
+    _validate_prompt_answers(answers, disks)
+    return {
+        "progress_markers": [_PROMPT_MARKER] * len(answers),
+        "serial_input": [[_PROMPT_MARKER, answer + "\n"] for answer in answers],
+        "serial_input_devpaths": {
+            name: _format_root_port(disk["pci_slot"])
+            for name, disk in disks.items()
+        } if answers else {},
+    }
 
 def _list_install_phases(ctx, target_disks):
     """Returns the phases of an install test: the boot of the medium and, when it installs, that of the target alone."""
@@ -607,7 +654,7 @@ def _list_install_phases(ctx, target_disks):
     if failure and (not failure.startswith("INSTALLER_") or failure.strip(_FAILURE_CODE_CHARACTERS)):
         fail("expected_failure %r must be an installer error code such as INSTALLER_TARGET_NOT_EMPTY" % failure)
     others = [disk for disk in target_disks if disk["name"] != target]
-    install = {
+    install = _list_prompt_answers(ctx.attr.expect_prompt, disks) | {
         "boot_timeout_seconds": ctx.attr.install_timeout_seconds,
         "expect_blank": [disk["name"] for disk in others if disk["content"] == "blank"],
         "expect_image_unchanged": True,
@@ -619,7 +666,7 @@ def _list_install_phases(ctx, target_disks):
     return [
         install | {
             "expect_installed": [target],
-            "progress_markers": [_INSTALLED_MARKER],
+            "progress_markers": install["progress_markers"] + [_INSTALLED_MARKER],
             "readiness_marker": " on " + _format_root_port(disks[target]["pci_slot"]),
         },
         {
@@ -674,6 +721,16 @@ the installed disk's; together with the cleanup margin they must fit test_timeou
         machine = None,
         shutdown_timeout_seconds = 30,
     ) | _FIRMWARE_ATTRS | {
+        "expect_prompt": attr.string_list(
+            doc = """Answers to type into the serial console, in order, one each time the installer asks with a line
+that starts with `rules_mkosi: type`, which it does when the medium's selector, or without one emptiness, gives no disk
+or several. The default, no answers, expects an unattended installation.
+
+`{<name>}` in an answer stands for the kernel name that the guest gives the target disk of that name, such as `nvme1n1`
+in `erase {spare}`, which the test reads from the DEVPATH below the disk's root port in the installer's list of disks;
+the guest's kernel names of several NVMe or virtio disks follow their probe order, which is not fixed. The medium's boot
+must ask at least as often as there are answers before it reports its result.""",
+        ),
         "expected_failure": attr.string(
             doc = """Error code with which the installer must stop, such as `INSTALLER_TARGET_NOT_EMPTY`, instead of
 installing; excludes expected_target.
@@ -712,8 +769,9 @@ through virtio-blk, must boot to readiness_marker.""",
 def qemu_ovmf_install_test(name, medium, target_disks, timeout = "long", tags = [], **kwargs):
     """Boots an installation medium as a USB drive with target disks, checks what it installs, and boots the result.
 
-    The medium's boot runs the installer of the self-installing release unattended, without Secure Boot: it must
-    install onto expected_target, or stop with expected_failure. The test then checks the target disks and the medium
+    The medium's boot runs the installer of the self-installing release without Secure Boot, unattended or with the
+    answers of expect_prompt typed into the serial console when it asks for the target disk: it must install onto
+    expected_target, or stop with expected_failure. The test then checks the target disks and the medium
     on the host, and boots the installed disk alone with the same UEFI variables until the release's readiness_marker.
     Each disk is a sparse file behind its own PCI Express root port in its declared slot, so that the medium's
     `target_devpaths` select it by DEVPATH as on a device; with two NVMe disks behind root ports in slots 6 and 7,
@@ -731,7 +789,7 @@ def qemu_ovmf_install_test(name, medium, target_disks, timeout = "long", tags = 
       timeout: Bazel timeout category of the test, passed to the configuration as test_timeout.
       tags: Tags of the test.
       **kwargs: Further attributes of qemu_ovmf_install_config: expected_target or expected_failure, and for example
-        readiness_marker, install_timeout_seconds or machine_args.
+        expect_prompt, readiness_marker, install_timeout_seconds or machine_args.
     """
     boot_test(
         name = name,

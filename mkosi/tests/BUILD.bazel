@@ -433,10 +433,13 @@ behavior_targets(
         ":self_installing_analysis_tests",
         ":self_installing_erase_test",
         ":self_installing_install_test",
+        ":self_installing_no_candidate_test",
         ":self_installing_not_empty_test",
+        ":self_installing_prompt_erase_test",
+        ":self_installing_prompt_test",
+        ":self_installing_prompt_unconfirmed_test",
         ":self_installing_sector_size_test",
         ":self_installing_tool_missing_test",
-        ":self_installing_unmatched_test",
         ":snapshot_declaration_test",
         ":sysupdate_analysis_tests",
         ":sysupdate_http_analysis_tests",
@@ -847,13 +850,29 @@ qemu_ovmf_install_test(
 )
 
 # The disk in slot 6 has 4096-byte sectors, unlike the medium, whose ESP its firmware would not mount, so no candidate
-# disk matches the selector.
+# disk matches the selector and the installer asks for the target. It rejects and asks again for that excluded disk, a
+# partition of the medium and the medium itself, and the operator aborts.
 qemu_ovmf_install_test(
     name = "self_installing_sector_size_test",
-    expected_failure = "INSTALLER_TARGET_AMBIGUOUS",
+    expect_prompt = [
+        "{target}",
+        "sda1",
+        "sda",
+        "abort",
+    ],
+    expected_failure = "INSTALLER_ABORTED",
     machine_args = _INSTALL_MACHINE_ARGS,
     medium = ":self_installing_medium",
     target_disks = [_INSTALL_TARGET_DISKS[0] | {"sector_size": 4096}] + _INSTALL_TARGET_DISKS[1:],
+)
+
+# The only disk has 4096-byte sectors, so the installer has no candidate to ask for and stops.
+qemu_ovmf_install_test(
+    name = "self_installing_no_candidate_test",
+    expected_failure = "INSTALLER_TARGET_AMBIGUOUS",
+    machine_args = _INSTALL_MACHINE_ARGS,
+    medium = ":self_installing_medium",
+    target_disks = [_INSTALL_TARGET_DISKS[0] | {"sector_size": 4096}],
 )
 
 # A medium with erase_target overwrites the selected disk that is not empty.
@@ -874,13 +893,42 @@ qemu_ovmf_install_test(
     target_disks = _INSTALL_NOT_EMPTY_TARGET_DISKS,
 )
 
-# A selector that matches no disk stops the installer before it writes to one.
+# Without a selector, both blank disks are empty candidates, so the installer asks for the target and installs onto the
+# disk in slot 7 that the operator names; the disk in slot 6 stays blank.
 qemu_ovmf_install_test(
-    name = "self_installing_unmatched_test",
-    expected_failure = "INSTALLER_TARGET_AMBIGUOUS",
+    name = "self_installing_prompt_test",
+    expect_prompt = ["{spare}"],
+    expected_target = "spare",
+    machine_args = _INSTALL_MACHINE_ARGS,
+    medium = ":self_installing_unselected_medium",
+    target_disks = _INSTALL_TARGET_DISKS,
+)
+
+# A selector that matches no disk makes the installer ask. The named disk has an empty GPT, so a medium without
+# erase_target overwrites it only after "erase <name>".
+qemu_ovmf_install_test(
+    name = "self_installing_prompt_erase_test",
+    expect_prompt = [
+        "{target}",
+        "erase {target}",
+    ],
+    expected_target = "target",
     machine_args = _INSTALL_MACHINE_ARGS,
     medium = ":self_installing_unmatched_medium",
-    target_disks = _INSTALL_TARGET_DISKS,
+    target_disks = _INSTALL_NOT_EMPTY_TARGET_DISKS,
+)
+
+# Without "erase <name>", the installer aborts and leaves the named disk with its LUKS2 volume unchanged.
+qemu_ovmf_install_test(
+    name = "self_installing_prompt_unconfirmed_test",
+    expect_prompt = [
+        "{target}",
+        "yes",
+    ],
+    expected_failure = "INSTALLER_ABORTED",
+    machine_args = _INSTALL_MACHINE_ARGS,
+    medium = ":self_installing_unmatched_medium",
+    target_disks = _INSTALL_LUKS2_TARGET_DISKS,
 )
 
 py_test(

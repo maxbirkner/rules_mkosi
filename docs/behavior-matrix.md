@@ -188,12 +188,14 @@ It rejects images that are not UEFI releases with a UKI and dm-verity or lack th
 <!-- behavior:BHV-SELF-INSTALLING -->
 `mkosi_image(self_installing = True)` requires `verity = "hash"` and stages `/usr/libexec/rules-mkosi-install`, `rules-mkosi-install.service`, `rules-mkosi-install.target` and a drop-in that skips `systemd-firstboot.service` in install mode into the image root; `MkosiImageInfo.self_installing` reports it and `installer_medium` requires it.
 Booted from a medium in install mode, the installer copies the ESP from the pristine ESP and the root and verity partitions that `roothash=` names, with their type, UUID, label, size and attributes, creates the `_empty` slots, verifies the copies' SHA-256 and powers off.
-It stops with `INSTALLER_TOOL_MISSING` before it looks at a disk if the image lacks a tool that it needs, with `INSTALLER_TARGET_NOT_EMPTY` before writing to a disk that is not empty unless the addon erases, and with `INSTALLER_TARGET_AMBIGUOUS` unless the selector matches exactly one disk.
+It stops with `INSTALLER_TOOL_MISSING` before it looks at a disk if the image lacks a tool that it needs, with `INSTALLER_TARGET_NOT_EMPTY` before writing to a disk that is not empty unless the addon erases, and with `INSTALLER_TARGET_AMBIGUOUS` if no disk can hold the release.
+When the selector, or without one emptiness, gives no disk or several, it lists the candidates and excluded disks on the consoles and asks for the target's kernel name, rejects and asks again for any other name, such as an excluded disk, the medium or a partition, installs onto an empty candidate, overwrites a candidate that is not empty only after `erase <name>`, and stops with `INSTALLER_ABORTED` after `abort` or a missing confirmation.
 
 <!-- behavior:BHV-BOOT-INSTALL -->
 `qemu_ovmf_install_test` boots an `installer_medium` as a writable USB drive with target disks behind PCI Express root ports in declared slots, blank or with an empty GPT, and requires either the installed message for the disk of `expected_target` or the installer's `expected_failure` line, and a power-off.
 The selected disk must then have the release image's partition table and partitions, the other disks and every partition of the medium except its ESP must be unchanged, and the installed disk alone, attached through virtio-blk, must boot to `readiness_marker`.
 The medium's boot has its own deadline, `install_timeout_seconds`, and the deadlines of both boots must fit the test timeout.
+`expect_prompt` types answers into the serial console, one per installer prompt, with `{<disk>}` replaced by the kernel name that the installer listed for that disk, and requires as many prompts.
 
 <!-- behavior:BHV-SYSUPDATE-PAYLOAD -->
 `sysupdate_payload` requires a versioned image with an unsigned UKI and dm-verity, optionally substitutes a signed UKI bound to that image, names root and verity artifacts by their root-hash UUIDs, trims them to the bytes that dm-verity covers, optionally compresses them deterministically with xz, rejects mismatching GPT UUIDs, writes `SHA256SUMS` of the shipped files, and exposes `SysupdatePayloadInfo`.

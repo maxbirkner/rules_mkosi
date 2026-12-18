@@ -904,6 +904,34 @@ class BootLifecycleTest(unittest.TestCase):
             os.close(readers[0])
         self.assertEqual(b"yes\nagain\n", bytes(received))
 
+    def test_serial_input_types_the_kernel_name_of_the_last_listed_devpath_below_a_prefix(self) -> None:
+        serial = (
+            b"  /dev/nvme0n1: spare, /devices/pci0000:00/0000:00:07.0/0000:02:00.0/nvme/nvme0/nvme0n1\r\n"
+            b"  /dev/nvme1n1: target, /devices/pci0000:00/0000:00:06.0/0000:01:00.0/nvme/nvme1/nvme1n1\r\n"
+            b"  excluded /dev/vda: read-only, /devices/pci0000:00/0000:00:07.0/0000:02:00.0/virtio0/block/vda\r\n"
+            b"type a name\r\nnvme1n1\r\n"
+            b"  /dev/nvme9n1: /devices/pci0000:00/0000:00:06.0/0000:01:00.0/nvme/nvme9/nvme9n1\r\n"
+            b"0 disks match TargetDevpath=/devices/pci0000:00/0000:00:06.0/*\r\n"
+            b"type a name\r\n"
+        )
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        self.addCleanup(os.close, writer)
+        answers = boot_test._SerialInput(
+            (("type a name", "{target}\n"), ("type a name", "erase {target} {spare}\n")),
+            writer,
+            {"target": "/devices/pci0000:00/0000:00:06.0/", "spare": "/devices/pci0000:00/0000:00:07.0/"},
+        )
+        answers.answer_prompts(serial)
+        self.assertEqual(b"nvme1n1\nerase nvme9n1 vda\n", os.read(reader, 4096))
+
+    def test_serial_input_rejects_a_disk_that_the_serial_console_did_not_show(self) -> None:
+        answers = boot_test._SerialInput(
+            (("type a name", "{target}\n"),), None, {"target": "/devices/pci0000:00/0000:00:06.0/"}
+        )
+        with self.assertRaisesRegex(ValueError, "showed no disk below /devices/pci0000:00/0000:00:06.0/"):
+            answers.answer_prompts(b"  /dev/sda: /devices/pci0000:00/0000:00:01.0/usb2/block/sda\r\ntype a name\r\n")
+
     def test_serial_input_is_attached_only_when_configured(self) -> None:
         command = self._lifecycle_boot(b"READY\nSHUTDOWN\n")
         self.assertNotIn("input-path", command[command.index("-chardev") + 1])

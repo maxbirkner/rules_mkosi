@@ -100,6 +100,7 @@ behavior_targets(
         "//example:example_os_boot_test",
         "//example:example_os_install_test",
         "//example:example_os_payload_build_test",
+        "//example:example_os_prompt_test",
         ":bios_release_demo_build_test",
         ":bios_boot_test",
         ":consumer_snapshot_artifact_test",

@@ -68,6 +68,7 @@ The installer itself is a POSIX shell script that uses only tools that a self-in
 Analysis cannot see the image's packages, so the boot test of every self-installing image checks them, and the script fails with `INSTALLER_TOOL_MISSING` before it touches a disk.
 
 `rules-mkosi-install.service` runs only with `rules_mkosi.install=` on the kernel command line.
+It is a `Type=exec` service, so its start job ends once the installer runs, and systemd does not print `Job ... running` status lines on the console over the prompt while the installer waits for an answer.
 The installer prints its progress on every console in `/sys/class/tty/console/active`, so on the serial console and on the screen, and powers the device off when it has installed the release.
 When it cannot, it prints one `rules_mkosi: install failed: <CODE>: <reason>` line and powers off as well, rather than halting: an unattended device then ends every installation switched off, and a boot test can wait for the power-off in both cases.
 
@@ -77,10 +78,12 @@ When it cannot, it prints one `rules_mkosi: install failed: <CODE>: <reason>` li
 | `INSTALLER_CONFIG_INVALID` | The command line has no `rules_mkosi.install=require` or `force`, or no SHA-256 `roothash=`, or the medium's ESP has no valid `rules-mkosi/installer.conf`, for example a hand-edited `TargetDevpath=` with whitespace or a wildcard bus. |
 | `INSTALLER_SOURCE_AMBIGUOUS` | No disk or several disks hold both the boot partition and a pristine ESP. |
 | `INSTALLER_SOURCE_INVALID` | The source disk lacks the partitions of `roothash=`, or has a partition that is not part of the release or whose label the installer cannot write. |
-| `INSTALLER_TARGET_AMBIGUOUS` | The selector matches no candidate disk or several. |
+| `INSTALLER_TARGET_AMBIGUOUS` | No disk can hold the release, so there is no candidate to ask for. |
+| `INSTALLER_ABORTED` | The operator typed `abort` at the prompt, or did not confirm erasing a disk that is not empty. |
+| `INSTALLER_PROMPT_TIMEOUT` | Nobody answered the prompt within 10 minutes. |
 | `INSTALLER_TARGET_BUSY` | The target or one of its partitions is mounted, used as swap or held by another device. |
 | `INSTALLER_TARGET_NOT_EMPTY` | The target is not empty and the addon does not erase it. |
-| `INSTALLER_TARGET_CHANGED` | The disk at the target's `DEVPATH` has another disk sequence number or serial number than when the installer selected it. |
+| `INSTALLER_TARGET_CHANGED` | The disk at the target's `DEVPATH` has another disk sequence number or serial number than when the installer listed it as a candidate. |
 | `INSTALLER_WRITE_FAILED` | systemd-repart failed; its last lines follow. |
 | `INSTALLER_VERIFY_FAILED` | A copied partition is missing on the target or differs from its source. |
 
@@ -142,12 +145,43 @@ The medium does not change the bytes that reach the target, which are the image'
    An edit such as `TargetDevpath=/devices/pci0000:00/0000:00:06.0/ *` therefore cannot become a `*` that matches every disk.
    `rules-mkosi-install --check-selector <file>` checks a selector the same way without touching a disk.
 5. If that gives exactly one disk, the installation continues unattended: onto an empty disk with `rules_mkosi.install=require`, onto any disk with `rules_mkosi.install=force`, and with `rules_mkosi.install=require` it stops with `INSTALLER_TARGET_NOT_EMPTY` before writing to a disk that is not empty.
-   If it gives none or several, the installer lists every candidate with its size, model, serial number, `DEVPATH` and whether it is empty on the console and on the serial console, and the operator types the kernel name of the target.
+   If it gives none or several, the installer lists every candidate with its kernel name, size, model, serial number, whether it is empty and `DEVPATH`, and every excluded disk with the reason, on every active console, and the operator types the kernel name of the target, as [the prompt](#the-prompt) describes.
    Choosing a disk that is not empty with `rules_mkosi.install=require` also needs `erase <name>` typed, which switches this installation to `--empty=force`.
-   Until the prompt exists ([#271](https://github.com/maxbirkner/rules_mkosi/issues/271)), the installer stops with `INSTALLER_TARGET_AMBIGUOUS` after listing the candidates.
+   Without any candidate, it stops with `INSTALLER_TARGET_AMBIGUOUS` after the list.
    With either mode, it stops with `INSTALLER_TARGET_BUSY` before writing to a disk that is mounted or in use.
 
 The prompt is the only interactive step; a medium whose selector matches exactly one disk never waits for input.
+
+### The prompt
+
+```text
+rules_mkosi: candidate disks of at least 1444937728 bytes with 512-byte sectors:
+rules_mkosi:   /dev/nvme0n1: 1610612736 bytes, model QEMU NVMe Ctrl, serial target, not empty, /devices/pci0000:00/0000:00:06.0/0000:01:00.0/nvme/nvme0/nvme0n1
+rules_mkosi:   /dev/nvme1n1: 1610612736 bytes, model QEMU NVMe Ctrl, serial spare, empty, /devices/pci0000:00/0000:00:07.0/0000:02:00.0/nvme/nvme1/nvme1n1
+rules_mkosi:   excluded /dev/vda: 4096-byte sectors, unlike the medium, /devices/pci0000:00/0000:00:08.0/0000:03:00.0/virtio2/block/vda
+rules_mkosi: 0 candidate disks match TargetDevpath=/devices/pci0000:00/0000:00:1d.0/*
+rules_mkosi: type the kernel name of the disk to install onto, one of: nvme0n1 nvme1n1; or abort
+nvme0n1
+rules_mkosi: type 'erase nvme0n1' to erase /dev/nvme0n1, which is not empty, or anything else to abort
+erase nvme0n1
+rules_mkosi: installing onto /dev/nvme0n1 at /devices/pci0000:00/0000:00:06.0/0000:01:00.0/nvme/nvme0/nvme0n1
+```
+
+- The installer reads the answer from every console in `/sys/class/tty/console/active` at once: it starts one reader per console that opens the console's tty and reads one line, prints the prompt once every reader has opened its tty, because a tty discards input while nobody has it open, takes the first line that any console delivers and stops the other readers.
+  So the operator can answer on the serial console and on the screen and keyboard of the device alike, with the tty's own echo and line editing.
+  A screen and keyboard are a console only when the kernel command line has `console=tty0`, or no `console=` at all; with only `console=ttyS0`, the installer neither prints on the screen nor reads the keyboard.
+  Ctrl+C typed on the serial console in QEMU only reaches the prompt as an empty line, because no console is the installer's controlling terminal; the installer also ignores `SIGINT`, `SIGQUIT` and `SIGTSTP`, so that no key can interrupt it or systemd-repart while it writes even if a console became one, and `abort` stops it at the prompt.
+- `StandardInput=tty` with `TTYPath=/dev/console` would read only from the last `console=` device, which is the serial console when the command line names both; reading the consoles one after another would block on the first one.
+  `systemd-ask-password` and Plymouth are designed for passwords and boot splashes, not for a choice that the installer must validate.
+- An answer is the first line's words without control characters, separated by single spaces.
+  The installer accepts only the exact kernel name of a listed candidate, never an excluded disk, the medium or a partition; it says why it rejects any other name, including an empty line, and asks again.
+  `abort` stops with `INSTALLER_ABORTED`.
+- An empty candidate installs right after its name.
+  A candidate that is not empty with `rules_mkosi.install=require` needs a second line that is exactly `erase <name>`; anything else stops with `INSTALLER_ABORTED`, and the disk stays as it was.
+  With `rules_mkosi.install=force`, the name alone suffices, as the unattended path erases the selected disk too.
+- The questions share one deadline of 10 minutes from the first one, so that an unattended device whose selector does not match, or a noisy serial line that repeatedly sends invalid names, never keeps it waiting forever; the installer then stops with `INSTALLER_PROMPT_TIMEOUT` and powers off.
+  The deadline is fixed: an operator at the device answers within minutes, and a longer one would only keep an unattended device on longer.
+- The installer records each candidate's disk sequence number, `DEVPATH` and serial number when it lists them, so the check before writing stops with `INSTALLER_TARGET_CHANGED` if the operator swapped the disk while the prompt waited.
 
 ## Copying the release
 
@@ -187,9 +221,12 @@ The existing boot tests boot a read-only snapshot of one disk and only read the 
 
 With `expected_failure`, such as `INSTALLER_TARGET_NOT_EMPTY`, the test instead waits for the installer's `rules_mkosi: install failed: <code>:` line and a power-off, requires every target disk and the medium apart from its ESP to be unchanged, and boots nothing else.
 The medium's boot has its own deadline, so the deadlines of both boots are added up rather than one deadline counted twice.
-The root module tests a medium that selects one of two NVMe disks, a medium that refuses a disk with a LUKS2 volume, an erasing medium that overwrites a disk with a GPT, a selector that matches no disk, a selected disk with 4096-byte sectors, and an image without systemd-repart, and `installer_selector_test` the parsing of hand-edited selectors; `e2e/smoke` installs its example release (`//example:example_os_install_test`).
+`expect_prompt` lists answers that the test types into the serial console, one each time a line that starts with `rules_mkosi: type` appears, and requires as many prompts before the installer's result.
+The guest's kernel names of several NVMe or virtio disks follow their probe order, so `{<disk name>}` in an answer stands for the kernel name of that target disk, which the test reads from the last `DEVPATH` below the disk's root port that the installer listed; `erase {target}` confirms erasing the disk named `target`.
 
-`expect_prompt = True` will send the kernel name of a target to the serial console when the prompt appears, so the interactive path has a test too ([#271](https://github.com/maxbirkner/rules_mkosi/issues/271)).
+The root module tests a medium that selects one of two NVMe disks, a medium that refuses a disk with a LUKS2 volume, an erasing medium that overwrites a disk with a GPT, a disk with 4096-byte sectors as the only disk, and an image without systemd-repart.
+At the prompt, it installs onto the second of two empty disks without a selector, overwrites a disk with a GPT only after `erase <name>` and keeps a disk with a LUKS2 volume without it, and rejects an excluded disk with 4096-byte sectors, a partition of the medium and the medium before `abort`.
+`installer_selector_test` tests the parsing of hand-edited selectors; `e2e/smoke` installs its example release (`//example:example_os_install_test`) and aborts at the prompt of a medium without a selector (`//example:example_os_prompt_test`).
 `secure_boot = True` will run both phases with the Secure Boot-capable OVMF in setup mode, so that the keys that the medium enrolls are the ones that the target boots with; it waits for the enrollment hang of [#292](https://github.com/maxbirkner/rules_mkosi/issues/292).
 
 Physical hardware is qualified with the existing `uefi-removable-usb` class of the [hardware qualification](../hardware-qualification.md) procedure.
@@ -210,6 +247,7 @@ The building blocks are private: `qemu_ovmf_phases_test` in `mkosi/private/qemu_
 - After a phase, a host-side check reads each target disk: `expect_partition_labels` reads the GPT with `partition_metadata.read_table`, `expect_blank` requires a disk to hold only zeros, `expect_unchanged` its bytes from before the phase, and the install test's `expect_installed` and `expect_image_unchanged` compare a disk with the release image and the medium with the original.
   A failed check ends the test with `TARGET_DISK_FAILURE` before the next phase.
 - `serial_input` types a text into the serial console once a marker appears before readiness, through a FIFO that QEMU's serial character device reads (`input-path=`).
+  `serial_input_devpaths` maps placeholders to `DEVPATH` prefixes, and each `{placeholder}` in a text is typed as the kernel name at the end of the last `DEVPATH` below its prefix that the serial console showed before the marker; the test fails with `SERIAL_INPUT_FAILURE` without one.
 
 On a `q35` machine with OVMF and Debian 13's kernel 6.12, the disks get these `DEVPATH`s in the guest:
 
