@@ -85,6 +85,15 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The consumer suite builds and boots several release images and installation media next to a restored disk
+      # cache, which can exceed the runner's free disk space. The runner image's SDKs for other languages are unused.
+      - name: Free disk space
+        if: matrix.suite == 'consumer'
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Put CI helpers on PATH
         run: echo "$GITHUB_WORKSPACE/ci/bin" >> "$GITHUB_PATH"
 
@@ -192,6 +201,10 @@ jobs:
           server-identity bazel shutdown
           server-identity bazel test "${bazel_configs[@]}" //...
           server-identity bazel test "${manifest_configs[@]}" //...
+
+      - name: Report free disk space after the suite
+        if: always() && matrix.suite == 'consumer'
+        run: df -h /
 
       - name: Verify the host signing tool tests ran
         if: matrix.suite == 'root'
