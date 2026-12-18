@@ -65,7 +65,7 @@ The common arguments are `systemd.volatile=overlay`, `rd.systemd.mask=systemd-re
 They keep the medium unchanged: the root stays read-only under a tmpfs overlay, systemd-repart creates no state partition on the medium, and the medium's boot entry is not blessed.
 
 The installer itself is a POSIX shell script that uses only tools that a self-installing image must contain: `systemd-repart`, `udevadm`, `lsblk`, `wipefs`, `mount` and coreutils, so a Debian image needs the `systemd-repart` and `udev` packages besides the essential ones.
-Analysis cannot see the image's packages, so the boot test of every self-installing image checks them, and the script fails with `INSTALLER_TOOL_MISSING` before it touches a disk.
+Analysis cannot see the image's packages, so a `qemu_ovmf_install_test` of the medium checks them, and the script fails with `INSTALLER_TOOL_MISSING` before it touches a disk.
 
 `rules-mkosi-install.service` runs only with `rules_mkosi.install=` on the kernel command line.
 It is a `Type=exec` service, so its start job ends once the installer runs, and systemd does not print `Job ... running` status lines on the console over the prompt while the installer waits for an answer.

@@ -8,7 +8,8 @@ Booting it installs the release, verifies the copy and powers off.
 ## Building a medium
 
 The release must be an amd64 UEFI release image with an unsigned UKI, dm-verity and `self_installing = True`, which adds the installer to its root.
-Its packages must include `systemd-repart` and `udev`; the boot test of a self-installing image checks that the installer finds every tool it needs.
+Its packages must include `systemd-repart` and `udev`.
+Analysis cannot see the image's packages: a `qemu_ovmf_install_test` of the medium catches a missing tool, and otherwise the installer stops with `INSTALLER_TOOL_MISSING` before it writes to any disk.
 
 ```starlark
 load("@rules_mkosi//mkosi:defs.bzl", "installer_addon", "installer_medium", "mkosi_image")
