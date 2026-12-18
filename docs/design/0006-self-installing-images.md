@@ -226,7 +226,7 @@ The guest's kernel names of several NVMe or virtio disks follow their probe orde
 
 The root module tests a medium that selects one of two NVMe disks, a medium that refuses a disk with a LUKS2 volume, an erasing medium that overwrites a disk with a GPT, a disk with 4096-byte sectors as the only disk, and an image without systemd-repart.
 At the prompt, it installs onto the second of two empty disks without a selector, overwrites a disk with a GPT only after `erase <name>` and keeps a disk with a LUKS2 volume without it, and rejects an excluded disk with 4096-byte sectors, a partition of the medium and the medium before `abort`.
-`installer_selector_test` tests the parsing of hand-edited selectors; `e2e/smoke` installs its example release (`//example:example_os_install_test`) and aborts at the prompt of a medium without a selector (`//example:example_os_prompt_test`).
+`installer_selector_test` tests the parsing of hand-edited selectors; `e2e/smoke` installs its example release (`//example:example_os_install_test`) and aborts at the prompt of the same medium when no disk matches its selector (`//example:example_os_prompt_test`).
 `secure_boot = True` will run both phases with the Secure Boot-capable OVMF in setup mode, so that the keys that the medium enrolls are the ones that the target boots with; it waits for the enrollment hang of [#292](https://github.com/maxbirkner/rules_mkosi/issues/292).
 
 Physical hardware is qualified with the existing `uefi-removable-usb` class of the [hardware qualification](../hardware-qualification.md) procedure.
